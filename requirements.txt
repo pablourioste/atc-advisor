@@ -1,0 +1,2 @@
+# Dependencies are declared in pyproject.toml. This file installs the project with them.
+-e .[dev]

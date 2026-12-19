@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+build/
+dist/
+
+# Data, models and generated files
+data/*
+!data/README.md
+outputs/
+*.pt
+*.pth
+
+# Secrets
+.env
+credentials*.json
+
+# Editors, OS and personal settings
+.vscode/
+.idea/
+desktop.ini
+.claude/settings.local.json
+CLAUDE.local.md
