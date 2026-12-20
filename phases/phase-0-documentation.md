@@ -22,3 +22,9 @@
 1. Two aircraft are 3 NM apart horizontally and 1000 ft apart vertically at FL350 with RVSM. Is separation lost?
 2. Why does the network not decide the manoeuvres?
 3. Why is a constant-velocity prediction a strong competitor in cruise?
+
+## Notes i have learned so far....
+
+1. No
+2. The neural network does not decide the manoeucvres because would need expert labels or reinforcement learning. We split the problem into solid optimization trajecotry proposal based with fast computation of trajectories based with machine learning.
+3. Because is a really solid solution.
