@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "ATC Advisor: learning project on air traffic control decision support"
+type: software
+authors:
+  - family-names: Urioste
+    given-names: Pablo
+    affiliation: "Universitat Politècnica de Catalunya (ESEIAAT)"
+repository-code: "https://github.com/pablourioste/atc-advisor"
+license: MIT
+date-released: "2026-12-21"
+keywords:
+  - air traffic control
+  - conflict detection
+  - trajectory prediction
+  - neural networks
