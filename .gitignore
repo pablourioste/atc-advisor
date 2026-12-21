@@ -26,3 +26,14 @@ credentials*.json
 desktop.ini
 .claude/settings.local.json
 CLAUDE.local.md
+
+# More secrets, caches and OS files
+.env.*
+*.key
+*.pem
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.DS_Store
+Thumbs.db
