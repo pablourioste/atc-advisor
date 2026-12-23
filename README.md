@@ -5,7 +5,7 @@
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![PyTorch](https://img.shields.io/badge/PyTorch-neural%20networks-EE4C2C?logo=pytorch&logoColor=white)
 ![Status](https://img.shields.io/badge/status-early%20development-lightgrey)
-[![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
+[![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial-yellow)](LICENSE)
 ![UPC](https://img.shields.io/badge/UPC-ESEIAAT-orange)
 
 <p align="center">
@@ -96,7 +96,7 @@ SI units inside the code: positions are `[east, north, altitude]` in metres, vel
 
 ## Citation and license
 
-Cite with [CITATION.cff](CITATION.cff). Code under the [MIT license](LICENSE).
+Cite with [CITATION.cff](CITATION.cff). Free for noncommercial use, including study and research, under the [PolyForm Noncommercial License 1.0.0](LICENSE). Commercial use needs written permission.
 
 ---
 
