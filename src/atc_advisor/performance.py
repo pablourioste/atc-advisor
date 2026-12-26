@@ -22,7 +22,7 @@ class AircraftType:
     """Drag, thrust and speed limits of one type in clean configuration."""
 
     def __init__(self, code):
-        from openap import WRAP, Drag, Thrust, prop
+        from openap import WRAP, Drag, FuelFlow, Thrust, prop
 
         data = prop.aircraft(code)
         self.code = code
@@ -44,6 +44,13 @@ class AircraftType:
         thrust, feet = Thrust(code), h.ravel() / FT
         self._climb = np.reshape(thrust.climb(tas, feet, 0), h.shape).tolist()
         self._idle = np.reshape(thrust.descent_idle(tas, feet), h.shape).tolist()
+
+        self._fuel = np.asarray(FuelFlow(code).at_thrust(np.arange(0, 250001, 500.0))).tolist()
+
+    def fuel_flow(self, thrust):
+        """Fuel burnt by all the engines [kg/s]."""
+        i, u = _cell(thrust, 0.0, 500.0, len(self._fuel))
+        return (1 - u) * self._fuel[i] + u * self._fuel[i + 1]
 
     def thrust(self, speed, altitude):
         """Return (idle, maximum climb) thrust in newtons, by bilinear interpolation."""

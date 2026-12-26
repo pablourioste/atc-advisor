@@ -6,12 +6,13 @@ interface, so both work inside `engine.Airspace`, but here the limits come from 
     x'  = V cos(g) sin(h) + wind east        h'  = G tan(bank) / V
     y'  = V cos(g) cos(h) + wind north       bank' : limited roll rate
     z'  = w,   sin(g) = w / V                w'    : limited vertical acceleration
+    m'  = -fuel flow (thrust)
     V'  = G / V * (P - w),   P = (T - D) V / (m G) between idle and maximum climb thrust
 
 V is the TRUE AIRSPEED. A simple autopilot chooses bank, w and V' to reach the targets. There
 is no closed solution, so it is integrated with Runge-Kutta 4.
 
-Still simplified: constant mass, standard day, no engine spool-up, no gusts, no pilot reaction
+Still simplified: standard day, no engine spool-up, no gusts, no pilot reaction
 time, and the effect of wind shear on airspeed is ignored.
 """
 
@@ -49,6 +50,7 @@ class PointMassState:
     altitude: float  # pressure altitude [m]
     speed: float  # true airspeed [m/s]
     heading: float  # [rad], clockwise from north
+    mass: float  # [kg], it falls as fuel is burnt
     vertical_rate: float = 0.0  # [m/s]
     bank: float = 0.0  # [rad], positive to the right
 
@@ -61,7 +63,6 @@ class PointMassFlight:
     state: PointMassState
     target: Clearance  # it holds either a Mach number or a true airspeed
     type: AircraftType
-    mass: float  # [kg]
     wind: object = calm
     autopilot: Autopilot = Autopilot()
 
@@ -73,9 +74,9 @@ class PointMassFlight:
         kind = aircraft_type(code)
         if not kind.min_mass <= mass <= kind.max_mass:
             raise ValueError(f"{id}: mass {mass:.0f} kg is outside [{kind.min_mass}, {kind.max_mass}]")
-        state = PointMassState(x, y, altitude, mach * speed_of_sound(altitude), heading)
+        state = PointMassState(x, y, altitude, mach * speed_of_sound(altitude), heading, mass)
         target = Clearance(heading=heading, altitude=altitude, mach=mach)
-        flight = cls(id, state, target, kind, mass, wind, autopilot)
+        flight = cls(id, state, target, kind, wind, autopilot)
         flight._check_speed(state.speed)
         flight._check_altitude(altitude, state.speed)
         return flight
@@ -96,7 +97,7 @@ class PointMassFlight:
             flight._check_speed(flight._wanted_speed(self.state.altitude))
         if clearance.altitude is not None:
             z = clearance.altitude
-            flight._check_altitude(z, flight._protected_speed(z))
+            flight._check_altitude(z, flight._protected_speed(z, self.state.mass))
         return flight
 
     def advance(self, dt):
@@ -116,7 +117,7 @@ class PointMassFlight:
     # --- Dynamics ---
 
     def _derivative(self, s):
-        x, y, z, v, heading, w, bank = s
+        x, y, z, v, heading, mass, w, bank = s
         pilot, goal = self.autopilot, self.target
 
         # Roll: bank in proportion to the heading that is left, within the limits.
@@ -125,14 +126,14 @@ class PointMassFlight:
         roll = _clip((bank_goal - bank) / pilot.roll_time, pilot.roll_rate)
 
         # What the autopilot would like. The square root brakes with half of the comfort limit.
-        a_goal = _clip((self._protected_speed(z) - v) / pilot.speed_time, pilot.acceleration)
+        a_goal = _clip((self._protected_speed(z, mass) - v) / pilot.speed_time, pilot.acceleration)
         dz = goal.altitude - z
         gentle = math.sqrt(pilot.vertical_acceleration * abs(dz))
         w_goal = math.copysign(min(abs(dz) / pilot.altitude_time, gentle), dz)
         w_goal = max(w_goal, -self.type.descent_rate)
 
         # What the engines and the drag allow: w + V a / G = P, with P in [idle, climb].
-        idle, climb = self.type.excess_power(self.mass, v, z, bank)
+        idle, climb = self.type.excess_power(mass, v, z, bank)
         spent = v * a_goal / G
         if w_goal > 0:
             share = pilot.climb_share * climb if a_goal > 0 else 0.0
@@ -143,6 +144,9 @@ class PointMassFlight:
         a = min(max(a_goal, (idle - w) * G / v), (climb - w) * G / v)
         w_dot = _clip((w_goal - w) / pilot.vertical_time, pilot.vertical_acceleration)
 
+        # The thrust that this climb and acceleration really need.
+        thrust = self.type.drag(mass, v, z, bank) + (w + v * a / G) * mass * G / v
+
         level = math.sqrt(v * v - w * w)  # horizontal part of the airspeed
         east, north = self.wind(x, y, z)
         return (
@@ -151,6 +155,7 @@ class PointMassFlight:
             w,
             a,
             G * math.tan(bank) / v,
+            -self.type.fuel_flow(thrust),
             w_dot,
             roll,
         )
@@ -173,19 +178,19 @@ class PointMassFlight:
         goal = self.target
         return goal.speed if goal.mach is None else goal.mach * speed_of_sound(altitude)
 
-    def _protected_speed(self, altitude):
+    def _protected_speed(self, altitude, mass):
         """The target, kept inside the envelope of the present altitude."""
-        slow, fast = self.type.speed_limits(self.mass, altitude)
+        slow, fast = self.type.speed_limits(mass, altitude)
         return min(max(self._wanted_speed(altitude), slow), fast)
 
     def _check_speed(self, speed):
-        slow, fast = self.type.speed_limits(self.mass, self.state.altitude)
+        slow, fast = self.type.speed_limits(self.state.mass, self.state.altitude)
         if not slow <= speed <= fast * (1 + 1e-9):
             raise ValueError(f"{self.id}: unable, speed {speed:.1f} is outside [{slow:.1f}, {fast:.1f}] m/s")
 
     def _check_altitude(self, altitude, speed):
-        if not self.type.can_reach(self.mass, speed, altitude):
-            raise ValueError(f"{self.id}: unable, cannot fly at {altitude:.0f} m with {self.mass:.0f} kg")
+        if not self.type.can_reach(self.state.mass, speed, altitude):
+            raise ValueError(f"{self.id}: unable, cannot fly at {altitude:.0f} m with {self.state.mass:.0f} kg")
 
 
 def _clip(value, limit):

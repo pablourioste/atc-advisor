@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip("openap")
-from openap import WRAP, Drag, Thrust, aero
+from openap import WRAP, Drag, FuelFlow, Thrust, aero
 
 from atc_advisor.atmosphere import cas_to_tas, density, pressure, speed_of_sound, uniform_wind
 from atc_advisor.conflict import HORIZONTAL_MIN
@@ -28,7 +28,7 @@ def mach_of(f):
 
 
 def history(f, seconds, dt=1.0):
-    """States every dt, as an array: x, y, altitude, speed, heading, vertical rate, bank."""
+    """States every dt, as an array: x, y, altitude, speed, heading, mass, vertical rate, bank."""
     rows = [astuple(f.state)]
     for _ in range(round(seconds / dt)):
         f = f.advance(dt)
@@ -113,9 +113,9 @@ def test_targets_are_captured_inside_every_limit(order):
     assert mach_of(end) == pytest.approx(f.target.mach, abs=1e-6)
 
     rates = np.abs(np.diff(track, axis=0) / dt).max(axis=0)
-    assert np.abs(track[:, 6]).max() <= pilot.bank + 1e-9
-    assert rates[6] <= pilot.roll_rate + 1e-9
-    assert rates[5] <= pilot.vertical_acceleration + 1e-9
+    assert np.abs(track[:, 7]).max() <= pilot.bank + 1e-9
+    assert rates[7] <= pilot.roll_rate + 1e-9
+    assert rates[6] <= pilot.vertical_acceleration + 1e-9
     assert rates[3] <= pilot.acceleration + 1e-9
     # No overshoot worth mentioning: 1 ft in altitude, 0.1 degrees in heading.
     low, high = sorted((LEVEL, f.target.altitude))
@@ -134,8 +134,22 @@ def test_energy_comes_only_from_the_engines(order):
     power = np.diff(energy) / dt
     for i in range(0, len(power), 20):
         middle = (track[i] + track[i + 1]) / 2
-        idle, climb = A320.excess_power(MASS, middle[3], middle[2], middle[6])
+        idle, climb = A320.excess_power(middle[5], middle[3], middle[2], middle[7])
         assert idle - 0.01 <= power[i] <= climb + 0.01
+
+
+def test_fuel_burn_in_cruise_matches_openap():
+    f = flight()
+    burnt = MASS - f.advance(600).state.mass
+    knots, feet = f.state.speed / KT, LEVEL / FT
+    assert burnt == pytest.approx(600 * float(FuelFlow("A320").enroute(MASS, knots, feet)), rel=3e-3)
+
+
+def test_climbing_burns_more_and_descending_less():
+    up, level, down = (
+        flight().clear(Clearance(altitude=LEVEL + d * FT)).advance(60).state.mass for d in (2000, 0, -2000)
+    )
+    assert up < level < down
 
 
 def test_accelerating_makes_the_climb_slower():
