@@ -20,20 +20,21 @@ from itertools import combinations, count
 import numpy as np
 
 from ..atmosphere import G
-from ..conflict import HORIZONTAL_MIN, VERTICAL_MIN
 from ..engine import Clearance, heading_change
+from ..rules import EN_ROUTE, Minima
 from ..separation import MAX_RELATIVE_ACCELERATION, VERTICAL_TOLERANCE, conflicts_along
 from ..units import FT, KT, NM
 
 
 @dataclass(frozen=True)
 class Settings:
+    minima: Minima = EN_ROUTE
     look_ahead: float = 600.0  # a conflict that starts later than this is not treated yet [s]
     horizon: float = 900.0  # a plan must be safe for this long [s]
     dt: float = 3.0  # step of the search [s]
     reaction: float = 15.0  # from the advice until the aircraft starts to move [s]
     mass_error: float = 0.10  # relative; use 0 when the aircraft reports its weight
-    buffer: float = 1 * NM  # added to the 5 NM
+    buffer: float = 1 * NM  # added to the horizontal minimum
     # Catalogue
     turns_deg: tuple = (10, 20, 30)
     holds: tuple = (60.0, 120.0, 180.0, 240.0)  # time on the vector before it returns [s]
@@ -95,7 +96,7 @@ def advise(airspace, settings=Settings()):
     if all(_compatible(options[a][0], options[b][0], 0.0, s, soon) for a, b in pairs):
         return Advice([], message="No conflict expected.")
 
-    conflicts = conflicts_along(ids, np.array([options[i][0].path for i in ids]), s.dt)
+    conflicts = conflicts_along(ids, np.array([options[i][0].path for i in ids]), s.dt, s.minima)
     in_time = [c for c in conflicts if c.start < s.look_ahead]
     # Every pair that is not clean over the whole horizon, with the buffer.
     unsafe = [p for p in pairs if not _compatible(options[p[0]][0], options[p[1]][0], s.buffer, s)]
@@ -258,8 +259,8 @@ def _compatible(a, b, buffer, s, times=None):
     distance -= np.maximum(radius[:-1], radius[1:])
     vertical = np.maximum(a.low - b.high, b.low - a.high)[:times]
     vertical = np.minimum(vertical[:-1], vertical[1:])
-    minimum = HORIZONTAL_MIN + buffer + MAX_RELATIVE_ACCELERATION * s.dt**2 / 8
-    lost = (distance < minimum) & (vertical < VERTICAL_MIN - VERTICAL_TOLERANCE)
+    minimum = s.minima.horizontal + buffer + MAX_RELATIVE_ACCELERATION * s.dt**2 / 8
+    lost = (distance < minimum) & (vertical < s.minima.vertical - VERTICAL_TOLERANCE)
     return not lost.any()
 
 
@@ -318,10 +319,10 @@ def _verified(airspace, manoeuvres, s, dt=1.0):
             flight = versions[i][min(n, len(versions[i]) - 1)]
             nominal = fly(flight, None, None, s.look_ahead, dt, s.reaction)
             paths.append(fly(flight, manoeuvres.get(i), nominal[-1], s.horizon, dt, s.reaction))
-        if conflicts_along(ids, np.array(paths), dt):
+        if conflicts_along(ids, np.array(paths), dt, s.minima):
             return None
         for a, b in combinations(paths, 2):
-            level = np.abs(a[:, 2] - b[:, 2]) < VERTICAL_MIN - VERTICAL_TOLERANCE
+            level = np.abs(a[:, 2] - b[:, 2]) < s.minima.vertical - VERTICAL_TOLERANCE
             if level.any():
                 closest = min(closest, float(np.linalg.norm((a - b)[level, :2], axis=1).min()))
     return closest

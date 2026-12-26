@@ -14,7 +14,8 @@ from itertools import combinations
 
 import numpy as np
 
-from .conflict import HORIZONTAL_MIN, VERTICAL_MIN, time_to_conflict
+from .conflict import time_to_conflict
+from .rules import EN_ROUTE
 
 # A path with acceleration A leaves its chord by at most A dt^2 / 8. Two aircraft at 30 degrees
 # of bank accelerate at most 5.7 m/s^2 each, plus speed changes: 12 m/s^2 between them.
@@ -47,25 +48,25 @@ def predict(airspace, look_ahead, dt):
     return ids, np.array(path, dtype=float).reshape(len(path), len(ids), 3).swapaxes(0, 1)
 
 
-def find_conflicts(airspace, look_ahead=600.0, dt=1.0):
+def find_conflicts(airspace, look_ahead=600.0, dt=1.0, minima=EN_ROUTE):
     """Return every predicted Conflict, the most urgent first."""
     if not dt > 0 or abs(look_ahead / dt - round(look_ahead / dt)) > 1e-9:
         raise ValueError("look_ahead must be a multiple of dt")
-    return conflicts_along(*predict(airspace, look_ahead, dt), dt)
+    return conflicts_along(*predict(airspace, look_ahead, dt), dt, minima)
 
 
-def conflicts_along(ids, path, dt):
+def conflicts_along(ids, path, dt, minima=EN_ROUTE):
     """The same, for positions that are already known: shape (flights, times, 3)."""
     found = []
     for i, j in combinations(range(len(ids)), 2):
-        found += _pair_conflicts(ids[i], ids[j], path[j] - path[i], dt)
+        found += _pair_conflicts(ids[i], ids[j], path[j] - path[i], dt, minima)
     return sorted(found, key=lambda c: c.start)
 
 
-def _pair_conflicts(a, b, gap, dt):
+def _pair_conflicts(a, b, gap, dt, minima=EN_ROUTE):
     """`gap` is the relative position at every time, shape (times, 3)."""
-    horizontal = HORIZONTAL_MIN + MAX_RELATIVE_ACCELERATION * dt**2 / 8
-    vertical = VERTICAL_MIN - VERTICAL_TOLERANCE
+    horizontal = minima.horizontal + MAX_RELATIVE_ACCELERATION * dt**2 / 8
+    vertical = minima.vertical - VERTICAL_TOLERANCE
 
     # Discard at once the pieces that start too far away to lose separation before they end.
     move = np.diff(gap, axis=0)
