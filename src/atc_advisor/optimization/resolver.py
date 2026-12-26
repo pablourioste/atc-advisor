@@ -1,0 +1,339 @@
+"""Conflict resolution: find the cheapest safe manoeuvres and explain them (SI units).
+
+1. Catalogue. Each aircraft in conflict gets a list of realistic manoeuvres: a vector that later
+   returns to the route, a new level, or a new speed. All are flown by the engine.
+2. Compatibility. Two manoeuvres are compatible if the aircraft stay separated for the whole
+   horizon, for every weight inside the uncertainty and with an extra buffer.
+3. Search. Choose one option per aircraft ("do nothing" is free) with the lowest total cost and
+   every pair compatible. Plans are explored in order of cost, so the first one found is the
+   global optimum OF THE CATALOGUE. There are no local minima, unlike IPOPT.
+4. Independent check. Each plan is flown again with a finer step, and `conflict.py` decides.
+
+All the numbers in `Settings` are assumed, to be discussed with a controller.
+"""
+
+import heapq
+import math
+from dataclasses import dataclass, field, replace
+from itertools import combinations, count
+
+import numpy as np
+
+from ..atmosphere import G
+from ..conflict import HORIZONTAL_MIN, VERTICAL_MIN
+from ..engine import Clearance, heading_change
+from ..separation import MAX_RELATIVE_ACCELERATION, VERTICAL_TOLERANCE, conflicts_along
+from ..units import FT, KT, NM
+
+
+@dataclass(frozen=True)
+class Settings:
+    look_ahead: float = 600.0  # a conflict that starts later than this is not treated yet [s]
+    horizon: float = 900.0  # a plan must be safe for this long [s]
+    dt: float = 3.0  # step of the search [s]
+    reaction: float = 15.0  # from the advice until the aircraft starts to move [s]
+    mass_error: float = 0.10  # relative; use 0 when the aircraft reports its weight
+    buffer: float = 1 * NM  # added to the 5 NM
+    # Catalogue
+    turns_deg: tuple = (10, 20, 30)
+    holds: tuple = (60.0, 120.0, 180.0, 240.0)  # time on the vector before it returns [s]
+    levels_ft: tuple = (1000, 2000)
+    machs: tuple = (0.02, 0.04)
+    speeds_kt: tuple = (10, 20)  # only for flights without a Mach number
+    # Cost, in equivalent seconds of delay
+    per_aircraft: float = 60.0  # one more instruction: work for the controller and the pilot
+    per_1000_ft: float = 30.0
+    wrong_level: float = 30.0  # level reserved for the opposite direction (ICAO Annex 2, RVSM)
+    # Search
+    suggestions: int = 3
+    max_plans: int = 200_000
+
+
+@dataclass(frozen=True)
+class Manoeuvre:
+    kind: str  # "heading", "level" or "speed"
+    text: str
+    clearance: Clearance
+    hold: float | None = None  # only for vectors: seconds until it returns to the route
+
+
+@dataclass(frozen=True)
+class Plan:
+    manoeuvres: dict  # flight id -> Manoeuvre
+    cost: float  # equivalent seconds
+    delay: float  # sum of the time gained or lost by the aircraft [s]
+    closest: float  # smallest horizontal distance with less than 1000 ft, or inf [m]
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class Advice:
+    conflicts: list  # what happens if nobody acts
+    plans: list = field(default_factory=list)  # the cheapest first
+    message: str = ""
+
+
+@dataclass
+class _Option:
+    manoeuvre: Manoeuvre | None  # None is "do nothing"
+    path: np.ndarray  # (times, 3), with the expected weight
+    radius: np.ndarray  # (times,), how far the other weights are horizontally
+    low: np.ndarray  # lowest and highest altitude among all the weights
+    high: np.ndarray
+    cost: float = 0.0
+    delay: float = 0.0
+
+
+def advise(airspace, settings=Settings()):
+    """Return an `Advice` with up to `settings.suggestions` different plans."""
+    s = settings
+    flights = airspace.flights
+    ids = sorted(flights)
+    options = {i: [_option(flights[i], None, None, s)] for i in ids}
+    soon = round(s.look_ahead / s.dt) + 1
+    pairs = list(combinations(ids, 2))
+    if all(_compatible(options[a][0], options[b][0], 0.0, s, soon) for a, b in pairs):
+        return Advice([], message="No conflict expected.")
+
+    conflicts = conflicts_along(ids, np.array([options[i][0].path for i in ids]), s.dt)
+    in_time = [c for c in conflicts if c.start < s.look_ahead]
+    # Every pair that is not clean over the whole horizon, with the buffer.
+    unsafe = [p for p in pairs if not _compatible(options[p[0]][0], options[p[1]][0], s.buffer, s)]
+    movable = sorted({i for pair in unsafe for i in pair})
+    fixed = [i for i in ids if i not in movable]
+    for i in movable:
+        nominal = options[i][0]
+        for m in catalogue(flights[i], s):
+            option = _option(flights[i], m, nominal, s)
+            if option and all(_compatible(option, options[j][0], s.buffer, s) for j in fixed):
+                options[i].append(option)
+
+    plans, complete = _search(movable, options, s, lambda chosen: _verified(airspace, chosen, s))
+    plans = [replace(p, reason=_explain(p, in_time)) for p in plans]
+    if plans:
+        message = f"{len(plans)} safe option(s)."
+    elif complete:
+        message = "NO SAFE MANOEUVRE FOUND in the catalogue. The controller must act."
+    else:
+        message = "SEARCH LIMIT REACHED without a safe plan. The controller must act."
+    return Advice(in_time, plans, message)
+
+
+# --- 1. Catalogue ---
+
+
+def catalogue(flight, s):
+    """Every manoeuvre worth trying. The aircraft may still refuse some of them."""
+    goal, options = flight.target, []
+    for degrees in s.turns_deg:
+        for side, name in ((1, "right"), (-1, "left")):
+            heading = (goal.heading + side * math.radians(degrees)) % math.tau
+            shown = round(math.degrees(heading)) % 360 or 360
+            for hold in s.holds:
+                text = f"turn {name} heading {shown:03d}, back to the route after {hold:.0f} s"
+                options.append(Manoeuvre("heading", text, Clearance(heading=heading), hold))
+
+    present, target = flight.state.altitude / FT, goal.altitude / FT
+    levels = {target + side * change for change in s.levels_ft for side in (1, -1)}
+    # A climb or descent in progress can also stop at any level on the way.
+    low, high = sorted((present, target))
+    levels |= {f for f in range(math.ceil(low / 1000) * 1000, math.floor(high / 1000) * 1000 + 1, 1000)}
+    for feet in sorted(levels):
+        if abs(feet - target) > 1:
+            verb = "climb" if feet > present + 1 else "descend" if feet < present - 1 else "stay"
+            name = "at" if verb == "stay" else "to"
+            text = f"{verb} {name} FL{feet / 100:03.0f}"
+            options.append(Manoeuvre("level", text, Clearance(altitude=feet * FT)))
+
+    for side in (1, -1):
+        if goal.mach is not None:
+            for change in s.machs:
+                mach = goal.mach + side * change
+                options.append(Manoeuvre("speed", f"fly Mach {mach:.2f}", Clearance(mach=mach)))
+        else:
+            for change in s.speeds_kt:
+                speed = goal.speed + side * change * KT
+                options.append(Manoeuvre("speed", f"fly {speed / KT:.0f} kt", Clearance(speed=speed)))
+    return options
+
+
+def fly(flight, manoeuvre, rejoin, duration, dt, reaction):
+    """Fly a manoeuvre and return the positions, shape (times, 3)."""
+    route = flight.target.heading
+    returning = False
+    path = []
+    for step in range(round(duration / dt) + 1):
+        time = step * dt
+        if step:
+            flight = flight.advance(dt)
+        s = flight.state
+        path.append((s.x, s.y, s.altitude))
+        if manoeuvre is None:
+            continue
+        if abs(time - reaction) < dt / 2:
+            flight = flight.clear(manoeuvre.clearance)
+        if manoeuvre.hold is not None and abs(time - reaction - manoeuvre.hold) < dt / 2:
+            returning = True
+        if returning:
+            heading, distance = _direct_to(flight, rejoin)
+            turn = abs(heading_change(s.heading, route))
+            # Start the last turn early: half of its arc, plus the time to roll in and out.
+            lead = s.speed**2 / (G * math.tan(math.radians(25))) * math.tan(turn / 2) + 5 * s.speed * turn
+            if distance <= lead + s.speed * dt:
+                returning, heading = False, route
+            flight = flight.clear(Clearance(heading=heading))
+    return np.array(path)
+
+
+def _direct_to(flight, point):
+    """Return (heading, distance) to a point, correcting the drift of the wind."""
+    s = flight.state
+    dx, dy = point[0] - s.x, point[1] - s.y
+    track = math.atan2(dx, dy)
+    east, north = flight.wind(s.x, s.y, s.altitude) if hasattr(flight, "wind") else (0.0, 0.0)
+    across = east * math.cos(track) - north * math.sin(track)  # wind towards the right of the track
+    drift = math.asin(max(-1.0, min(1.0, across / s.speed)))
+    return (track - drift) % math.tau, math.hypot(dx, dy)
+
+
+def _weights(flight, error):
+    """The flight with its expected weight, and with the lightest and the heaviest possible."""
+    mass = getattr(flight.state, "mass", None)
+    if mass is None or error == 0:
+        return [flight]
+    low, high = flight.type.min_mass, flight.type.max_mass
+    others = (max(mass * (1 - error), low), min(mass * (1 + error), high))
+    return [flight] + [replace(flight, state=replace(flight.state, mass=m)) for m in others]
+
+
+def _option(flight, manoeuvre, nominal, s):
+    """Fly a manoeuvre with every weight. Return None if the aircraft is unable."""
+    if hasattr(flight, "max_step"):
+        flight = replace(flight, max_step=1.0)  # faster; the final check uses the default step
+    level = manoeuvre.clearance.altitude if manoeuvre else None
+    changes_level = level is not None or abs(flight.target.altitude - flight.state.altitude) > 1
+    # Weight only matters when climbing or descending.
+    versions = _weights(flight, s.mass_error) if changes_level else [flight]
+    rejoin = nominal.path[round(s.look_ahead / s.dt)] if nominal else None
+    try:
+        paths = np.array([fly(f, manoeuvre, rejoin, s.horizon, s.dt, s.reaction) for f in versions])
+    except ValueError:  # "unable"
+        return None
+    path = paths[0]
+    radius = np.linalg.norm(paths[:, :, :2] - path[:, :2], axis=2).max(axis=0)
+    option = _Option(manoeuvre, path, radius, paths[:, :, 2].min(axis=0), paths[:, :, 2].max(axis=0))
+    if manoeuvre:
+        # Every manoeuvre ends on the route, so the gap at the end is time gained or lost.
+        option.delay = float(np.linalg.norm(path[-1, :2] - nominal.path[-1, :2])) / flight.state.speed
+        option.cost = s.per_aircraft + option.delay
+        if level is not None:
+            option.cost += s.per_1000_ft * abs(level - flight.target.altitude) / (1000 * FT)
+            option.cost += s.wrong_level * _is_wrong_level(level, flight.target.heading)
+    return option
+
+
+def _is_wrong_level(altitude, track):
+    """RVSM cruising levels: odd (FL290, 310...) for tracks 000-179, even (FL300, 320...) for 180-359."""
+    thousands = round(altitude / FT / 1000)
+    eastbound = track % math.tau < math.pi
+    return 29 <= thousands <= 41 and (thousands % 2 == 1) != eastbound
+
+
+# --- 2. Compatibility ---
+
+
+def _compatible(a, b, buffer, s, times=None):
+    """True if both stay separated with any weight. It is conservative inside each step.
+
+    Between two samples the relative path is treated as straight. The altitudes of all the
+    weights form a band, so the weights between the extremes are covered too.
+    """
+    gap = (b.path - a.path)[:times, :2]
+    start, move = gap[:-1], np.diff(gap, axis=0)
+    speed_sq = np.einsum("ij,ij->i", move, move)
+    t = np.clip(-np.einsum("ij,ij->i", start, move) / np.maximum(speed_sq, 1e-12), 0, 1)
+    distance = np.linalg.norm(start + t[:, None] * move, axis=1)
+    radius = (a.radius + b.radius)[:times]
+    distance -= np.maximum(radius[:-1], radius[1:])
+    vertical = np.maximum(a.low - b.high, b.low - a.high)[:times]
+    vertical = np.minimum(vertical[:-1], vertical[1:])
+    minimum = HORIZONTAL_MIN + buffer + MAX_RELATIVE_ACCELERATION * s.dt**2 / 8
+    lost = (distance < minimum) & (vertical < VERTICAL_MIN - VERTICAL_TOLERANCE)
+    return not lost.any()
+
+
+# --- 3. Search ---
+
+
+def _search(ids, options, s, verify):
+    """Explore plans from the cheapest. Return (plans, True if the search was exhaustive)."""
+    known = {}
+
+    def compatible(i, a, j, b):
+        key = (i, a, j, b)
+        if key not in known:
+            known[key] = _compatible(options[i][a], options[j][b], s.buffer, s)
+        return known[key]
+
+    plans, signatures, order = [], [], count()
+    queue = [(0.0, next(order), ())]  # cost, tie-break, option index of the first aircraft
+    for _ in range(s.max_plans):
+        if not queue:
+            return plans, True
+        cost, _, chosen = heapq.heappop(queue)
+        n = len(chosen)
+        if n < len(ids):
+            for index, option in enumerate(options[ids[n]]):
+                if all(compatible(ids[k], c, ids[n], index) for k, c in enumerate(chosen)):
+                    heapq.heappush(queue, (cost + option.cost, next(order), (*chosen, index)))
+            continue
+        picked = {i: options[i][c] for i, c in zip(ids, chosen)}
+        moved = {i: o for i, o in picked.items() if o.manoeuvre}
+        # Offer different ideas: skip a plan that repeats another, or adds orders to it.
+        signature = {(i, o.manoeuvre.kind) for i, o in moved.items()}
+        if any(old <= signature for old in signatures):
+            continue
+        manoeuvres = {i: o.manoeuvre for i, o in moved.items()}
+        closest = verify(manoeuvres)
+        if closest is None:
+            continue
+        signatures.append(signature)
+        plans.append(Plan(manoeuvres, cost, sum(o.delay for o in moved.values()), closest))
+        if len(plans) == s.suggestions:
+            return plans, True
+    return plans, False
+
+
+# --- 4. Independent check and explanation ---
+
+
+def _verified(airspace, manoeuvres, s, dt=1.0):
+    """Fly the plan again, finely. Return the closest distance, or None if separation is lost."""
+    ids, closest = sorted(airspace.flights), math.inf
+    versions = {i: _weights(airspace.flights[i], s.mass_error) for i in ids}
+    for n in range(max(map(len, versions.values()))):
+        paths = []
+        for i in ids:
+            flight = versions[i][min(n, len(versions[i]) - 1)]
+            nominal = fly(flight, None, None, s.look_ahead, dt, s.reaction)
+            paths.append(fly(flight, manoeuvres.get(i), nominal[-1], s.horizon, dt, s.reaction))
+        if conflicts_along(ids, np.array(paths), dt):
+            return None
+        for a, b in combinations(paths, 2):
+            level = np.abs(a[:, 2] - b[:, 2]) < VERTICAL_MIN - VERTICAL_TOLERANCE
+            if level.any():
+                closest = min(closest, float(np.linalg.norm((a - b)[level, :2], axis=1).min()))
+    return closest
+
+
+def _explain(plan, conflicts):
+    problem = "; ".join(
+        f"{c.a} and {c.b} will be {c.distance / NM:.1f} NM apart (separation lost in {c.start:.0f} s)"
+        for c in conflicts
+    ) or "Separation could be lost, depending on the weight of the aircraft"
+    orders = "; ".join(f"{i}: {m.text}" for i, m in plan.manoeuvres.items())
+    if math.isinf(plan.closest):
+        result = "at least 1000 ft between all aircraft at every moment"
+    else:
+        result = f"at least {plan.closest / NM:.1f} NM between aircraft at the same level"
+    return f"{problem}. {orders}. Result: {result}, no new conflicts. Cost: {plan.delay:.0f} s of schedule change."

@@ -23,7 +23,7 @@ from .atmosphere import G, calm, speed_of_sound
 from .engine import Clearance, heading_change
 from .performance import AircraftType, aircraft_type
 
-MAX_STEP = 0.5  # s, internal integration step
+MAX_STEP = 0.5  # s, default internal integration step
 
 
 @dataclass(frozen=True)
@@ -65,6 +65,7 @@ class PointMassFlight:
     type: AircraftType
     wind: object = calm
     autopilot: Autopilot = Autopilot()
+    max_step: float = MAX_STEP  # [s]
 
     @classmethod
     def cruising(cls, id, x, y, altitude, mach, heading, mass, code="A320", wind=calm, autopilot=Autopilot()):
@@ -104,7 +105,7 @@ class PointMassFlight:
         """Return the flight dt seconds later."""
         if not (math.isfinite(dt) and dt >= 0):
             raise ValueError("dt must be finite and not negative")
-        s, steps = astuple(self.state), math.ceil(dt / MAX_STEP)
+        s, steps = astuple(self.state), math.ceil(dt / self.max_step)
         for _ in range(steps):
             s = self._runge_kutta(s, dt / steps)
         state = PointMassState(*s)

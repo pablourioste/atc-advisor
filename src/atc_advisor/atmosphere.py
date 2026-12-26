@@ -5,6 +5,7 @@ flight levels, and the day is assumed to be standard (no temperature deviation).
 """
 
 import math
+from functools import lru_cache
 
 G = 9.80665  # [m/s^2]
 R = 287.05287  # specific gas constant of air [J/(kg K)]
@@ -19,6 +20,7 @@ def temperature(altitude):
     return T0 - LAPSE * min(altitude, TROPOPAUSE)
 
 
+@lru_cache(4096)  # exact: level flight asks for the same altitude again and again
 def pressure(altitude):
     t = temperature(altitude)
     p = P0 * (t / T0) ** (G / (R * LAPSE))
@@ -27,14 +29,17 @@ def pressure(altitude):
     return p
 
 
+@lru_cache(4096)
 def density(altitude):
     return pressure(altitude) / (R * temperature(altitude))
 
 
+@lru_cache(4096)
 def speed_of_sound(altitude):
     return math.sqrt(GAMMA * R * temperature(altitude))
 
 
+@lru_cache(4096)
 def cas_to_tas(cas, altitude):
     """True airspeed for a calibrated airspeed (subsonic, compressible)."""
     impact = P0 * ((1 + 0.2 * (cas / A0) ** 2) ** 3.5 - 1)  # pitot minus static pressure

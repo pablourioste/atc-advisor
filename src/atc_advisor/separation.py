@@ -51,7 +51,11 @@ def find_conflicts(airspace, look_ahead=600.0, dt=1.0):
     """Return every predicted Conflict, the most urgent first."""
     if not dt > 0 or abs(look_ahead / dt - round(look_ahead / dt)) > 1e-9:
         raise ValueError("look_ahead must be a multiple of dt")
-    ids, path = predict(airspace, look_ahead, dt)
+    return conflicts_along(*predict(airspace, look_ahead, dt), dt)
+
+
+def conflicts_along(ids, path, dt):
+    """The same, for positions that are already known: shape (flights, times, 3)."""
     found = []
     for i, j in combinations(range(len(ids)), 2):
         found += _pair_conflicts(ids[i], ids[j], path[j] - path[i], dt)
