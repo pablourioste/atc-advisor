@@ -160,6 +160,7 @@ def catalogue(flight, s):
 def fly(flight, manoeuvre, rejoin, duration, dt, reaction):
     """Fly a manoeuvre and return the positions, shape (times, 3)."""
     route = flight.target.heading
+    bank = (flight.autopilot if hasattr(flight, "autopilot") else flight.performance).bank
     returning = False
     path = []
     for step in range(round(duration / dt) + 1):
@@ -178,7 +179,7 @@ def fly(flight, manoeuvre, rejoin, duration, dt, reaction):
             heading, distance = _direct_to(flight, rejoin)
             turn = abs(heading_change(s.heading, route))
             # Start the last turn early: half of its arc, plus the time to roll in and out.
-            lead = s.speed**2 / (G * math.tan(math.radians(25))) * math.tan(turn / 2) + 5 * s.speed * turn
+            lead = s.speed**2 / (G * math.tan(bank)) * math.tan(turn / 2) + 5 * s.speed * turn
             if distance <= lead + s.speed * dt:
                 returning, heading = False, route
             flight = flight.clear(Clearance(heading=heading))

@@ -22,13 +22,13 @@ HORIZONS = (60, 120, 300, 600)  # s
 
 
 def load():
-    """Return a list of tracks: arrays with t, east, north, alt, speed, track angle, vz every 10 s."""
+    """Return (tracks, aircraft ids). A track is an array with t, east, north, alt, speed, track angle, vz every 10 s."""
     files = sorted((Path(__file__).parents[1] / "data" / "opensky").glob("states_*.csv.gz"))
     if not files:
         raise SystemExit("No data. Run examples/collect_opensky.py first.")
-    tracks = []
+    tracks, names = [], []
     for file in files:
-        for _, g in pd.read_csv(file).groupby("id"):
+        for name, g in pd.read_csv(file).groupby("id"):
             t = g["time"].to_numpy(float)
             # Cut at gaps longer than 25 s, and keep pieces of 3 minutes or more.
             for piece in np.split(np.arange(len(t)), np.flatnonzero(np.diff(t) > 25) + 1):
@@ -37,7 +37,8 @@ def load():
                 track = resample(g.iloc[piece])
                 if track is not None:
                     tracks.append(track)
-    return tracks
+                    names.append(name)
+    return tracks, names
 
 
 def resample(g):
@@ -113,7 +114,7 @@ def gap(row, point):
 
 
 def main():
-    tracks = load()
+    tracks, _ = load()
     hours = sum(k[-1, 0] - k[0, 0] for k in tracks) / 3600
     print(f"{len(tracks)} clean tracks, {hours:.0f} flight hours above 7500 m\n")
 

@@ -28,9 +28,11 @@ MAX_STEP = 0.5  # s, default internal integration step
 
 @dataclass(frozen=True)
 class Autopilot:
-    """Assumed, typical of airliners. No public source found: to verify."""
+    """The bank comes from real traffic. The rest is assumed, typical of airliners: to verify."""
 
-    bank: float = math.radians(25)  # maximum bank in a turn
+    # Median of the real turns of more than 45 degrees in examples/real_traffic_report.py: 19-20.
+    # Small turns are gentler (10 to 16 degrees).
+    bank: float = math.radians(20)
     roll_rate: float = math.radians(3)  # [rad/s]
     vertical_acceleration: float = 0.5  # [m/s^2], about 0.05 g for comfort
     acceleration: float = 0.5  # [m/s^2], maximum change of airspeed

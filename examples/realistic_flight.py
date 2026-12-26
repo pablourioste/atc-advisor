@@ -60,7 +60,7 @@ def print_comparison():
     for rate in (2, 5):
         pilot = replace(Autopilot(), roll_rate=math.radians(rate))
         print(f"  roll rate {rate} deg/s       ", turn_change(realistic(autopilot=pilot).clear(TURN).advance(120).state))
-    for bank in (20, 30):
+    for bank in (15, 25):
         pilot = replace(Autopilot(), bank=math.radians(bank))
         print(f"  bank {bank} deg             ", turn_change(realistic(autopilot=pilot).clear(TURN).advance(120).state))
     wind = uniform_wind(math.radians(270), 50 * KT)

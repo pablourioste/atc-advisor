@@ -87,7 +87,7 @@ def test_climb_rate_is_inside_the_range_of_real_flights():
 def test_steady_turn_has_the_textbook_rate():
     track = history(flight().clear(Clearance(heading=3.0)), 60)
     rate = (track[60, 4] - track[30, 4]) / 30
-    assert rate == pytest.approx(9.80665 * math.tan(math.radians(25)) / track[30, 3], rel=1e-4)
+    assert rate == pytest.approx(9.80665 * math.tan(math.radians(20)) / track[30, 3], rel=1e-4)
 
 
 ORDERS = {
