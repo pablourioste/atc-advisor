@@ -21,9 +21,9 @@ STEP = 10.0  # s
 HORIZONS = (60, 120, 300, 600)  # s
 
 
-def load():
+def load(files=None):
     """Return (tracks, aircraft ids). A track is an array with t, east, north, alt, speed, track angle, vz every 10 s."""
-    files = sorted((Path(__file__).parents[1] / "data" / "opensky").glob("states_*.csv.gz"))
+    files = files or sorted((Path(__file__).parents[1] / "data" / "opensky").glob("states_*.csv.gz"))
     if not files:
         raise SystemExit("No data. Run examples/collect_opensky.py first.")
     tracks, names = [], []

@@ -64,7 +64,7 @@ class Margins:
         return _raw(self.net, windows) * self.scale[motion_now(windows)]
 
 
-def fit_margins(model, train_set, validation_set, calibration_set, seed=0, epochs=60, patience=8):
+def fit_margins(model, train_set, validation_set, calibration_set, seed=0, epochs=60, patience=8, level=LEVEL):
     """Train the margins of an existing predictor and calibrate them."""
     torch.manual_seed(seed)
     net = MarginNet()
@@ -77,13 +77,13 @@ def fit_margins(model, train_set, validation_set, calibration_set, seed=0, epoch
     for _ in range(epochs):
         net.train()
         for batch in torch.randperm(len(x)).split(512):
-            loss = pinball(net(x[batch], extra[batch]), y[batch])
+            loss = pinball(net(x[batch], extra[batch]), y[batch], level)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
         net.eval()
         with torch.no_grad():
-            validation = pinball(net(vx, vextra), vy).item()
+            validation = pinball(net(vx, vextra), vy, level).item()
         if validation < best:
             best, waited = validation, 0
             best_weights = {k: v.clone() for k, v in net.state_dict().items()}
@@ -93,9 +93,9 @@ def fit_margins(model, train_set, validation_set, calibration_set, seed=0, epoch
                 break
     net.load_state_dict(best_weights)
     ratio = errors(predict(model, calibration_set), calibration_set) / _raw(net, calibration_set)
-    everyone, group = conformal_quantile(ratio), motion_now(calibration_set)
+    everyone, group = conformal_quantile(ratio, level), motion_now(calibration_set)
     scale = [
-        conformal_quantile(ratio[group == g]) if (group == g).sum() >= SMALLEST_GROUP else everyone
+        conformal_quantile(ratio[group == g], level) if (group == g).sum() >= SMALLEST_GROUP else everyone
         for g in range(3)
     ]
     return Margins(net, np.array(scale))
@@ -108,16 +108,16 @@ def motion_now(windows):
     return np.where(turning, 1, np.where(vertical, 2, 0))
 
 
-def pinball(margin, error):
-    """The loss whose minimum is the LEVEL quantile: being short costs 19 times more than long."""
+def pinball(margin, error, level=LEVEL):
+    """The loss whose minimum is that quantile. At 95 % being short costs 19 times more than long."""
     gap = error - margin
-    return torch.maximum(LEVEL * gap, (LEVEL - 1) * gap).mean()
+    return torch.maximum(level * gap, (level - 1) * gap).mean()
 
 
-def conformal_quantile(ratio):
-    """The value that covers a new example with probability LEVEL, for finite samples."""
+def conformal_quantile(ratio, level=LEVEL):
+    """The value that covers a new example with probability `level`, for finite samples."""
     n = len(ratio)
-    return np.quantile(ratio, min(1.0, np.ceil((n + 1) * LEVEL) / n), axis=0, method="higher")
+    return np.quantile(ratio, min(1.0, np.ceil((n + 1) * level) / n), axis=0, method="higher")
 
 
 def _raw(net, windows):

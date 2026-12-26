@@ -5,12 +5,17 @@ and education; commercial use needs an agreement: https://opensky-network.org
 
 Run from the project folder:  python examples/collect_opensky.py [snapshots] [sessions] [hours between]
 Two sessions of 48 snapshots per day use almost all the anonymous credits.
+
+With a free account there are 4000 credits per day. Create an API client in the OpenSky account
+page and save its file as  <your user folder>/.opensky/credentials.json  (never in the project).
 """
 
+import ctypes
 import json
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,8 +28,36 @@ FIELDS = {0: "id", 3: "time", 5: "lon", 6: "lat", 7: "alt", 9: "speed", 10: "tra
 LOWEST = 7500.0  # m
 
 
+TOKEN_URL = "https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token"
+CREDENTIALS = Path.home() / ".opensky" / "credentials.json"
+_token = {"value": None, "until": 0.0}
+
+
+def headers():
+    """An access token if there is an account. It expires, so it is renewed when needed."""
+    if not CREDENTIALS.exists():
+        return {}
+    if time.time() > _token["until"]:
+        secret = json.loads(CREDENTIALS.read_text(encoding="utf8"))
+        form = {
+            "grant_type": "client_credentials",
+            "client_id": secret["clientId"],
+            "client_secret": secret["clientSecret"],
+        }
+        with urllib.request.urlopen(TOKEN_URL, urllib.parse.urlencode(form).encode(), timeout=30) as answer:
+            data = json.load(answer)
+        _token.update(value=data["access_token"], until=time.time() + data["expires_in"] - 60)
+    return {"Authorization": f"Bearer {_token['value']}"}
+
+
+def keep_awake():
+    """Ask Windows not to sleep while this program runs. Closing the lid can still do it."""
+    if sys.platform == "win32":
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)
+
+
 def snapshot():
-    with urllib.request.urlopen(URL, timeout=30) as answer:
+    with urllib.request.urlopen(urllib.request.Request(URL, headers=headers()), timeout=30) as answer:
         remaining = answer.headers.get("X-Rate-Limit-Remaining")
         states = json.load(answer)["states"] or []
     rows = []
@@ -72,6 +105,8 @@ def record(snapshots):
 
 
 def main(snapshots=72, sessions=1, hours=12):
+    keep_awake()
+    print("With account" if CREDENTIALS.exists() else "Anonymous", flush=True)
     for n in range(sessions):
         if n:
             time.sleep(hours * 3600)

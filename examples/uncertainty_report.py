@@ -17,10 +17,10 @@ from atc_advisor.units import FT, NM
 WEST = math.radians(-100)  # the pairs are tested in a region that is not used for training
 
 
-def fit(windows, seed=0):
+def fit(windows, seed=0, level=0.95):
     learn, check, calibration = split(windows, seed, shares=(0.65, 0.15))
     model, _ = train(learn, check)
-    return model, fit_margins(model, learn, check, calibration), calibration
+    return model, fit_margins(model, learn, check, calibration, level=level), calibration
 
 
 def coverage(windows):
