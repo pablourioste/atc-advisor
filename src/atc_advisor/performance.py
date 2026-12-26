@@ -1,0 +1,103 @@
+"""Forces on a real aircraft type, with the data of OpenAP (TU Delft). SI units.
+
+Sun, Hoekstra, Ellerbroek (2020), OpenAP: An Open-Source Aircraft Performance Model for Air
+Transportation Studies and Simulations, Aerospace 7(8), 104. doi:10.3390/aerospace7080104
+
+Needs `pip install openap`. Its data files are GPL-3.0, so they are read from the installed
+package and never copied into this repository.
+"""
+
+import math
+from functools import lru_cache
+
+import numpy as np
+
+from .atmosphere import G, cas_to_tas, density, speed_of_sound
+from .units import FPM, FT, KT
+
+FLOOR = 10000 * FT  # below this the en-route thrust and clean configuration stop being valid
+
+
+class AircraftType:
+    """Drag, thrust and speed limits of one type in clean configuration."""
+
+    def __init__(self, code):
+        from openap import WRAP, Drag, Thrust, prop
+
+        data = prop.aircraft(code)
+        self.code = code
+        self.area = data["wing"]["area"]
+        self.min_mass, self.max_mass = data["oew"], data["mtow"]
+        self.ceiling = data["ceiling"]
+        self.max_mach, self.max_cas = data["mmo"], data["vmo"] * KT
+        polar = Drag(code).polar["clean"]
+        self.cd0, self.k = polar["cd0"], polar["k"]
+        # Mean descent rate at constant Mach in real flights (positive number).
+        self.descent_rate = -WRAP(code).descent_vs_conmach()["default"]
+
+        # OpenAP is slow to call one value at a time, so tabulate thrust once.
+        self._heights = np.arange(FLOOR, self.ceiling + 200, 100.0)
+        self._machs = np.arange(0.30, self.max_mach + 0.03, 0.02)
+        h, mach = np.meshgrid(self._heights, self._machs, indexing="ij")
+        sound = np.array([speed_of_sound(v) for v in self._heights])[:, None]
+        tas = (mach * sound / KT).ravel()
+        thrust, feet = Thrust(code), h.ravel() / FT
+        self._climb = np.reshape(thrust.climb(tas, feet, 0), h.shape).tolist()
+        self._idle = np.reshape(thrust.descent_idle(tas, feet), h.shape).tolist()
+
+    def thrust(self, speed, altitude):
+        """Return (idle, maximum climb) thrust in newtons, by bilinear interpolation."""
+        i, u = _cell(altitude, self._heights[0], 100.0, len(self._heights))
+        j, v = _cell(speed / speed_of_sound(altitude), 0.30, 0.02, len(self._machs))
+        return tuple(
+            (1 - u) * ((1 - v) * t[i][j] + v * t[i][j + 1])
+            + u * ((1 - v) * t[i + 1][j] + v * t[i + 1][j + 1])
+            for t in (self._idle, self._climb)
+        )
+
+    def drag(self, mass, speed, altitude, bank=0.0):
+        """Parabolic polar. In a level turn the lift, and so the induced drag, is higher."""
+        q_area = 0.5 * density(altitude) * speed**2 * self.area
+        cl = mass * G / math.cos(bank) / q_area
+        return (self.cd0 + self.k * cl**2) * q_area
+
+    def excess_power(self, mass, speed, altitude, bank=0.0):
+        """Return specific excess power (idle, maximum climb thrust) in m/s.
+
+        P = (T - D) V / (m g) = altitude' + V V' / g: it is all the energy there is to climb
+        AND accelerate, so doing both at once makes each one slower.
+        """
+        drag = self.drag(mass, speed, altitude, bank)
+        idle, climb = self.thrust(speed, altitude)
+        scale = speed / (mass * G)
+        return (idle - drag) * scale, (climb - drag) * scale
+
+    def speed_limits(self, mass, altitude):
+        """Return (minimum, maximum) true airspeed.
+
+        Minimum: best lift-to-drag speed, which Airbus calls "green dot". Maximum: MMO or VMO.
+        """
+        cl = math.sqrt(self.cd0 / self.k)
+        slow = math.sqrt(2 * mass * G / (density(altitude) * self.area * cl))
+        fast = min(self.max_mach * speed_of_sound(altitude), cas_to_tas(self.max_cas, altitude))
+        return slow, fast
+
+    def can_reach(self, mass, speed, altitude):
+        """True if it can still climb at 300 ft/min there (usual margin for a maximum altitude)."""
+        return (
+            FLOOR <= altitude <= self.ceiling
+            and self.excess_power(mass, speed, altitude)[1] >= 300 * FPM
+        )
+
+
+@lru_cache
+def aircraft_type(code):
+    """Load each type only once, for example aircraft_type("A320")."""
+    return AircraftType(code)
+
+
+def _cell(value, start, step, size):
+    """Index of the table cell that contains the value, and the position inside it."""
+    position = (value - start) / step
+    i = min(max(int(position), 0), size - 2)
+    return i, min(max(position - i, 0.0), 1.0)
