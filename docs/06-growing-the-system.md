@@ -12,6 +12,8 @@ flowchart LR
     R --> O
     P --> A[Alerts<br/>red / yellow]
     E --> O[Resolver<br/>ranked manoeuvres]
+    O --> C[Controller loop<br/>looks again, corrects]
+    C --> O
     A -.next.-> O
     A -.next.-> U[Screen]
     O -.next.-> U
@@ -29,6 +31,8 @@ Solid lines work. Dotted lines are the next step.
 | Margin | `prediction/uncertainty.py` | `interfaces.MarginModel` |
 | Alerts | `alerts.py` | Any prediction, margin and `Minima` |
 | Manoeuvres | `optimization/resolver.py` | Any `FlightModel`; its options are in `Settings` |
+| Closed loop | `controller.py` | `update(time, flights)` returns the new orders |
+| Earlier aircraft on the route | `prediction/routes.py` | Same tracks as the recordings. **On trial**: see `examples/routes_report.py` |
 
 ## What can be added, and where it plugs in
 
