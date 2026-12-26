@@ -10,6 +10,7 @@ from atc_advisor.engine import Airspace, Clearance, Flight, State
 from atc_advisor.optimization.resolver import (
     Manoeuvre,
     Settings,
+    _always_compatible,
     _compatible,
     _direct_to,
     _is_wrong_level,
@@ -77,7 +78,7 @@ def test_the_first_plan_is_the_optimum_of_the_catalogue(headings):
         (i, a, j, b)
         for i, j in combinations(range(len(flights)), 2)
         for a, b in product(range(len(options[i])), range(len(options[j])))
-        if _compatible(options[i][a], options[j][b], SMALL.buffer, SMALL)
+        if _always_compatible(options[i][a], options[j][b], SMALL)
     }
     costs = [
         sum(options[i][c].cost for i, c in enumerate(chosen))
