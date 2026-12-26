@@ -159,7 +159,8 @@ def test_the_most_urgent_conflict_comes_first():
     traffic = Airspace(
         [simple("A", 0, 0, 230, 0.0), simple("B", 0, 150000, 230, math.pi), simple("C", 0, 60000, 230, math.pi)]
     )
-    conflicts = find_conflicts(traffic, 300)
+    conflicts = find_conflicts(traffic, 400)
+    assert len(conflicts) == 2
     assert (conflicts[0].a, conflicts[0].b) == ("A", "C")
     assert [c.start for c in conflicts] == sorted(c.start for c in conflicts)
 
