@@ -26,17 +26,18 @@ class Windows:
     altitude: np.ndarray  # (examples,) present altitude
     future: np.ndarray  # (examples, horizons, 3): x, y, altitude - now
     group: np.ndarray  # (examples,) id of the aircraft, to split without leaks
+    now: np.ndarray  # (examples, 4): time, latitude, longitude, track angle
 
     def __len__(self):
         return len(self.past)
 
     def pick(self, mask):
-        return Windows(self.past[mask], self.altitude[mask], self.future[mask], self.group[mask])
+        return Windows(self.past[mask], self.altitude[mask], self.future[mask], self.group[mask], self.now[mask])
 
 
 def cut(tracks, groups, every=3):
     """Cut every track into examples, one each `every` rows."""
-    past, altitude, future, group = [], [], [], []
+    past, altitude, future, group, present = [], [], [], [], []
     ahead = [round(h / STEP) for h in HORIZONS]
     for track, name in zip(tracks, groups):
         for i in range(N_PAST - 1, len(track) - ahead[-1], every):
@@ -49,7 +50,8 @@ def cut(tracks, groups, every=3):
             future.append(np.column_stack([x, y, later[:, 3] - now[3]]))
             altitude.append(now[3])
             group.append(name)
-    return Windows(np.array(past), np.array(altitude), np.array(future), np.array(group))
+            present.append(now[[0, 1, 2, 5]])
+    return Windows(np.array(past), np.array(altitude), np.array(future), np.array(group), np.array(present))
 
 
 def to_frame(lat, lon, now):
@@ -62,6 +64,17 @@ def to_frame(lat, lon, now):
         np.sin(dlon) * np.cos(lat), math.cos(lat0) * np.sin(lat) - math.sin(lat0) * np.cos(lat) * np.cos(dlon)
     )
     return distance * np.cos(bearing - track), distance * np.sin(bearing - track)
+
+
+def to_latlon(xy, now):
+    """The inverse of `to_frame` for many examples: xy (examples, ..., 2) and `Windows.now`."""
+    shape = (len(now),) + (1,) * (xy.ndim - 2)
+    lat0, lon0, track = (now[:, c].reshape(shape) for c in (1, 2, 3))
+    d = np.hypot(xy[..., 0], xy[..., 1]) / EARTH
+    bearing = track + np.arctan2(xy[..., 1], xy[..., 0])
+    lat = np.arcsin(np.sin(lat0) * np.cos(d) + np.cos(lat0) * np.sin(d) * np.cos(bearing))
+    lon = lon0 + np.arctan2(np.sin(bearing) * np.sin(d) * np.cos(lat0), np.cos(d) - np.sin(lat0) * np.sin(lat))
+    return lat, lon
 
 
 def split(windows, seed=0, shares=(0.70, 0.15)):

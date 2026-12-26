@@ -3,12 +3,14 @@
 Anonymous access allows 400 credits per day, and one world snapshot costs 4. Free for research
 and education; commercial use needs an agreement: https://opensky-network.org
 
-Run from the project folder:  python examples/collect_opensky.py [snapshots]
+Run from the project folder:  python examples/collect_opensky.py [snapshots] [sessions] [hours between]
+Two sessions of 48 snapshots per day use almost all the anonymous credits.
 """
 
 import json
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,7 +36,7 @@ def snapshot():
     return rows, int(remaining or 0)
 
 
-def main(snapshots):
+def record(snapshots):
     folder = Path(__file__).parents[1] / "data" / "opensky"
     folder.mkdir(parents=True, exist_ok=True)
     began, rows, failed = datetime.now(timezone.utc), [], 0
@@ -46,10 +48,16 @@ def main(snapshots):
             if remaining < 8:
                 print("Daily credits finished")
                 break
+        except urllib.error.HTTPError as error:
+            print(f"snapshot {n}: {error}. Stopping this session.")  # do not insist when refused
+            break
         except (OSError, ValueError) as error:
             failed += 1
             print(f"snapshot {n}: {error}")
         time.sleep(max(0.0, EVERY - (time.monotonic() - start)))
+    if not rows:
+        print("Nothing recorded")
+        return
     # The same position can appear in two snapshots.
     table = pd.DataFrame(rows, columns=FIELDS.values()).drop_duplicates(["id", "time"])
     table = table.sort_values(["id", "time"])
@@ -60,8 +68,15 @@ def main(snapshots):
         "Licence: OpenSky terms of use, research and education only\n",
         encoding="utf8",
     )
-    print(f"{len(table)} positions of {table['id'].nunique()} aircraft, {failed} failed snapshots: {name}")
+    print(f"{len(table)} positions of {table['id'].nunique()} aircraft, {failed} failed snapshots: {name}", flush=True)
+
+
+def main(snapshots=72, sessions=1, hours=12):
+    for n in range(sessions):
+        if n:
+            time.sleep(hours * 3600)
+        record(snapshots)
 
 
 if __name__ == "__main__":
-    main(int(sys.argv[1]) if len(sys.argv) > 1 else 72)
+    main(*map(int, sys.argv[1:]))

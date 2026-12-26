@@ -46,7 +46,7 @@ def resample(g):
     lat, lon = np.radians(g["lat"].to_numpy()), np.unwrap(np.radians(g["lon"].to_numpy()))
     if np.abs(lat).max() > math.radians(70):  # the local plane is poor near the poles
         return None
-    grid = np.arange(t[0], t[-1] + 0.1, STEP)
+    grid = np.arange(math.ceil(t[0] / STEP) * STEP, t[-1] + 0.1, STEP)  # the same clock for all
     angle = np.unwrap(np.radians(g["track"].to_numpy()))
     values = [np.interp(grid, t, v) for v in (lat, lon, g["alt"], g["speed"], angle, g["vz"])]
     track = np.column_stack([grid, *values])

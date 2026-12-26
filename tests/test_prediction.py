@@ -12,12 +12,14 @@ from atc_advisor.prediction.windows import (
     constant_velocity,
     cut,
     split,
+    to_latlon,
     tune_physics,
     tuned_physics,
 )
 
 torch = pytest.importorskip("torch")
 from atc_advisor.prediction.model import Corrector, predict, train
+from atc_advisor.prediction.uncertainty import conformal_quantile, errors, fit_margins, motion_now
 
 
 def track(rate=0.0, speed=230.0, climb=0.0, rows=60, heading=0.7, lat=0.0):
@@ -95,3 +97,39 @@ def test_training_learns_turns():
     error = np.linalg.norm(predict(model, test) - test.future, axis=2).mean()
     physics = np.linalg.norm(constant_velocity(test) - test.future, axis=2).mean()
     assert error < 0.1 * physics
+
+
+def test_positions_go_back_to_the_map():
+    k = track(rate=0.004, lat=0.7)
+    w = cut([k], ["A"])
+    lat, lon = to_latlon(w.future[:, :, :2], w.now)
+    row = np.searchsorted(k[:, 0], w.now[0, 0] + HORIZONS[-1])
+    assert (lat[0, -1], lon[0, -1]) == pytest.approx((k[row, 1], k[row, 2]), abs=1e-9)
+
+
+def test_margins_adapt_and_hold_95_percent():
+    # Two kinds of flights: the turning ones are ten times less predictable than the others.
+    rng = np.random.default_rng(0)
+    rates = rng.choice([0.0, 0.002], 900)
+    w = cut([track(rate=r) for r in rates], [str(n) for n in range(900)])
+    w.future[:] = constant_velocity(w)
+    wild = motion_now(w) == 1
+    assert 0.4 < wild.mean() < 0.6
+    w.future[:, :, :2] += rng.normal(size=w.future[:, :, :2].shape) * np.where(wild, 1000, 100)[:, None, None]
+    learn, check, rest = split(w, shares=(0.5, 0.1))
+    calibration, _, test = split(rest, seed=1, shares=(0.5, 0.0))
+    model = Corrector()  # pure physics
+    margins = fit_margins(model, learn, check, calibration, epochs=30)
+    size, error = margins(test)[..., 0], errors(predict(model, test), test)[..., 0]
+    wild = motion_now(test) == 1
+    assert (error <= size).mean() == pytest.approx(0.95, abs=0.02)
+    for kind in (wild, ~wild):
+        assert (error <= size)[kind].mean() == pytest.approx(0.95, abs=0.04)
+    assert size[wild].mean() > 5 * size[~wild].mean()
+
+
+def test_calibration_corrects_an_optimistic_network():
+    ratio = np.random.default_rng(0).exponential(3.0, (4000, 1, 1))
+    scale = conformal_quantile(ratio)
+    fresh = np.random.default_rng(1).exponential(3.0, 20000)
+    assert (fresh <= scale[0, 0]).mean() == pytest.approx(0.95, abs=0.01)
