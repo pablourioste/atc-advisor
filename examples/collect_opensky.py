@@ -1,0 +1,67 @@
+"""Record real en-route traffic from the OpenSky Network into data/opensky/ (ignored by git).
+
+Anonymous access allows 400 credits per day, and one world snapshot costs 4. Free for research
+and education; commercial use needs an agreement: https://opensky-network.org
+
+Run from the project folder:  python examples/collect_opensky.py [snapshots]
+"""
+
+import json
+import sys
+import time
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pandas as pd
+
+URL = "https://opensky-network.org/api/states/all"
+EVERY = 10  # s, the resolution of anonymous access
+FIELDS = {0: "id", 3: "time", 5: "lon", 6: "lat", 7: "alt", 9: "speed", 10: "track", 11: "vz"}
+LOWEST = 7500.0  # m
+
+
+def snapshot():
+    with urllib.request.urlopen(URL, timeout=30) as answer:
+        remaining = answer.headers.get("X-Rate-Limit-Remaining")
+        states = json.load(answer)["states"] or []
+    rows = []
+    for s in states:
+        values = [s[i] for i in FIELDS]
+        # Airborne, high, with every value, and measured by ADS-B (source 0).
+        if not s[8] and s[16] == 0 and None not in values and s[7] > LOWEST:
+            rows.append(values)
+    return rows, int(remaining or 0)
+
+
+def main(snapshots):
+    folder = Path(__file__).parents[1] / "data" / "opensky"
+    folder.mkdir(parents=True, exist_ok=True)
+    began, rows, failed = datetime.now(timezone.utc), [], 0
+    for n in range(snapshots):
+        start = time.monotonic()
+        try:
+            new, remaining = snapshot()
+            rows += new
+            if remaining < 8:
+                print("Daily credits finished")
+                break
+        except (OSError, ValueError) as error:
+            failed += 1
+            print(f"snapshot {n}: {error}")
+        time.sleep(max(0.0, EVERY - (time.monotonic() - start)))
+    # The same position can appear in two snapshots.
+    table = pd.DataFrame(rows, columns=FIELDS.values()).drop_duplicates(["id", "time"])
+    table = table.sort_values(["id", "time"])
+    name = f"states_{began:%Y%m%d_%H%M}"
+    table.to_csv(folder / f"{name}.csv.gz", index=False)
+    (folder / f"{name}.txt").write_text(
+        f"Source: OpenSky Network, {URL}\nStart: {began:%Y-%m-%d %H:%M} UTC\nArea: world, above {LOWEST:.0f} m\n"
+        "Licence: OpenSky terms of use, research and education only\n",
+        encoding="utf8",
+    )
+    print(f"{len(table)} positions of {table['id'].nunique()} aircraft, {failed} failed snapshots: {name}")
+
+
+if __name__ == "__main__":
+    main(int(sys.argv[1]) if len(sys.argv) > 1 else 72)

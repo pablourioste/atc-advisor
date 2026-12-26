@@ -56,11 +56,11 @@ class AircraftType:
         """Return (idle, maximum climb) thrust in newtons, by bilinear interpolation."""
         i, u = _cell(altitude, self._heights[0], 100.0, len(self._heights))
         j, v = _cell(speed / speed_of_sound(altitude), 0.30, 0.02, len(self._machs))
-        return tuple(
-            (1 - u) * ((1 - v) * t[i][j] + v * t[i][j + 1])
-            + u * ((1 - v) * t[i + 1][j] + v * t[i + 1][j + 1])
-            for t in (self._idle, self._climb)
-        )
+        a, b, c, d = (1 - u) * (1 - v), (1 - u) * v, u * (1 - v), u * v
+        low, high = self._idle[i], self._idle[i + 1]
+        idle = a * low[j] + b * low[j + 1] + c * high[j] + d * high[j + 1]
+        low, high = self._climb[i], self._climb[i + 1]
+        return idle, a * low[j] + b * low[j + 1] + c * high[j] + d * high[j + 1]
 
     def drag(self, mass, speed, altitude, bank=0.0):
         """Parabolic polar. In a level turn the lift, and so the induced drag, is higher."""
@@ -74,10 +74,14 @@ class AircraftType:
         P = (T - D) V / (m g) = altitude' + V V' / g: it is all the energy there is to climb
         AND accelerate, so doing both at once makes each one slower.
         """
+        return self.forces(mass, speed, altitude, bank)[1:]
+
+    def forces(self, mass, speed, altitude, bank=0.0):
+        """Return the drag [N] and the two values of `excess_power`, computed together."""
         drag = self.drag(mass, speed, altitude, bank)
         idle, climb = self.thrust(speed, altitude)
         scale = speed / (mass * G)
-        return (idle - drag) * scale, (climb - drag) * scale
+        return drag, (idle - drag) * scale, (climb - drag) * scale
 
     def speed_limits(self, mass, altitude):
         """Return (minimum, maximum) true airspeed.

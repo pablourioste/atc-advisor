@@ -107,7 +107,10 @@ class PointMassFlight:
             raise ValueError("dt must be finite and not negative")
         s, steps = astuple(self.state), math.ceil(dt / self.max_step)
         for _ in range(steps):
-            s = self._runge_kutta(s, dt / steps)
+            if self._is_steady(s):
+                s = self._cruise(s, dt / steps)
+            else:
+                s = self._runge_kutta(s, dt / steps)
         state = PointMassState(*s)
         return replace(self, state=replace(state, heading=state.heading % math.tau))
 
@@ -134,7 +137,7 @@ class PointMassFlight:
         w_goal = max(w_goal, -self.type.descent_rate)
 
         # What the engines and the drag allow: w + V a / G = P, with P in [idle, climb].
-        idle, climb = self.type.excess_power(mass, v, z, bank)
+        drag, idle, climb = self.type.forces(mass, v, z, bank)
         spent = v * a_goal / G
         if w_goal > 0:
             share = pilot.climb_share * climb if a_goal > 0 else 0.0
@@ -146,7 +149,7 @@ class PointMassFlight:
         w_dot = _clip((w_goal - w) / pilot.vertical_time, pilot.vertical_acceleration)
 
         # The thrust that this climb and acceleration really need.
-        thrust = self.type.drag(mass, v, z, bank) + (w + v * a / G) * mass * G / v
+        thrust = drag + (w + v * a / G) * mass * G / v
 
         level = math.sqrt(v * v - w * w)  # horizontal part of the airspeed
         east, north = self.wind(x, y, z)
@@ -160,6 +163,27 @@ class PointMassFlight:
             w_dot,
             roll,
         )
+
+    def _is_steady(self, s):
+        """True when every target is captured, so the aircraft just flies straight and level."""
+        _, _, z, v, heading, mass, w, bank = s
+        return (
+            abs(bank) < 1e-6
+            and abs(w) < 1e-5
+            and abs(z - self.target.altitude) < 1e-4
+            and abs(heading_change(heading, self.target.heading)) < 1e-6
+            and abs(v - self._protected_speed(z, mass)) < 1e-5
+            and self.type.excess_power(mass, v, z)[1] >= 0  # it can hold the speed
+        )
+
+    def _cruise(self, s, dt):
+        """A steady step. It saves most of the time and changes the path by centimetres."""
+        x, y, z, v, heading, mass, w, bank = s
+        vx, vy = v * math.sin(heading), v * math.cos(heading)
+        east, north = self.wind(x, y, z)
+        east, north = self.wind(x + (vx + east) * dt / 2, y + (vy + north) * dt / 2, z)  # midpoint
+        burnt = self.type.fuel_flow(self.type.drag(mass, v, z)) * dt
+        return x + (vx + east) * dt, y + (vy + north) * dt, z, v, heading, mass - burnt, w, bank
 
     def _runge_kutta(self, s, dt):
         def shifted(k, h):

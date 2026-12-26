@@ -197,6 +197,20 @@ def test_the_integration_has_converged():
     assert np.abs(astuple(f.advance(400).state) - fine)[:3].max() < 1.0  # metres
 
 
+@pytest.mark.parametrize("order", ORDERS.values(), ids=ORDERS.keys())
+def test_the_steady_shortcut_changes_nothing_important(order, monkeypatch):
+    def shear(x, y, z):  # a wind that changes from place to place
+        return 30 + x / 20000, -20 + y / 30000
+
+    f = flight(mach=0.76, wind=shear).clear(order)
+    quick = np.array(astuple(f.advance(900).state))
+    assert f.advance(900)._is_steady(tuple(quick))
+    monkeypatch.setattr(PointMassFlight, "_is_steady", lambda self, s: False)
+    full = np.array(astuple(f.advance(900).state))
+    assert np.abs(quick - full)[:3].max() < 0.5  # metres after 15 minutes
+    assert quick[5] == pytest.approx(full[5], abs=0.01)  # kg
+
+
 # --- Wind ---
 
 
