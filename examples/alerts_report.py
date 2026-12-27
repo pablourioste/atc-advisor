@@ -3,19 +3,25 @@
 The networks are trained outside the region (or the recording) used for the test. Truth is the
 recorded path every 10 s. Real losses of 5 NM are very rare, so 10 NM is also tested as "danger".
 
-Run from the project folder:  python examples/alerts_report.py
+"network" uses the 99 % margins and "95 %" the smaller ones, with fewer false alerts. "routes" is
+the network corrected with the aircraft that passed earlier by the same place.
+
+Run from the project folder:  python examples/alerts_report.py [minutes between instants] [processes]
 """
 
 import math
+import sys
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 from examine_session import ROOT
 from real_traffic_report import load
 from uncertainty_report import fit
 
-from atc_advisor.alerts import RED, _plane, find_alerts
+from atc_advisor.alerts import RED, YELLOW, _plane, find_alerts
 from atc_advisor.conflict import time_to_conflict
 from atc_advisor.prediction.model import predict
+from atc_advisor.prediction.routes import RouteMemory, fit_blend, follow_routes
 from atc_advisor.prediction.windows import STEP, constant_velocity, cut
 from atc_advisor.rules import Minima
 from atc_advisor.units import FT, NM
@@ -24,17 +30,23 @@ LOOK = 300  # s
 WEST = math.radians(-100)
 
 
-def real_losses(tracks, names, time, minima, known):
-    """{pair: seconds until separation is really lost} for the `known` aircraft at that time."""
+KEYS = ("0-60 s", "60-120 s", "120-300 s")
+
+
+def positions(tracks, names, time, known):
+    """The real path of the `known` aircraft for the next LOOK seconds: (rows, ids)."""
     rows, ids = [], []
     for track, name in zip(tracks, names):
         i = round((time - track[0, 0]) / STEP)
         if name in known and i >= 0 and i + LOOK / STEP < len(track):
             rows.append(track[i : i + int(LOOK / STEP) + 1, 1:4])
             ids.append(name)
-    if len(rows) < 2:
-        return {}
-    rows, losses, zero = np.array(rows), {}, np.zeros(3)
+    return np.array(rows), ids
+
+
+def real_losses(rows, ids, minima):
+    """{pair: seconds until separation is really lost}."""
+    losses, zero = {}, np.zeros(3)
     for i in range(len(rows) - 1):
         x, y = _plane(rows[i:, :, 0], rows[i:, :, 1], rows[i, 0, 0], rows[i, 0, 1])
         path = np.stack([x, y, rows[i:, :, 2]], axis=-1)
@@ -51,59 +63,81 @@ def real_losses(tracks, names, time, minima, known):
     return losses
 
 
-def main():
+def one_instant(task):
+    """Count, for each limit and method, what was found and what was false."""
+    now, guesses, rows, ids = task
+    count = {}
+    for limit in LIMITS:
+        # 100 ft of tolerance: ADS-B altitude comes in steps of 25 ft for each aircraft.
+        minima = Minima(limit * NM, 900 * FT)
+        truth = real_losses(rows, ids, minima)
+        for method, (guess, margin) in guesses.items():
+            alerts = {frozenset((a.a, a.b)): a.level for a in find_alerts(now, guess, margin, minima)}
+            for pair, start in truth.items():
+                if start == 0:  # already lost: nothing to predict
+                    continue
+                key = KEYS[0] if start <= 60 else KEYS[1] if start <= 120 else KEYS[2]
+                for what in ("real", *([alerts[pair]] if pair in alerts else [])):
+                    count[limit, method, key, what] = count.get((limit, method, key, what), 0) + 1
+            for pair, level in alerts.items():
+                if pair not in truth:
+                    count[limit, method, "false", level] = count.get((limit, method, "false", level), 0) + 1
+    return count
+
+
+LIMITS = (5, 10)
+
+
+def main(every=5, processes=12):
     files = sorted((ROOT / "data" / "opensky").glob("states_*.csv.gz"))
     if len(files) > 1:  # train with the older recordings, test with the newest
-        train_windows = cut(*load(files[:-1]))
+        old_tracks, old_names = load(files[:-1])
         tracks, names = load(files[-1:])
     else:
         everything, all_names = load(files)
         west = {n for k, n in zip(everything, all_names) if k[0, 2] < WEST}
         inside = [n in west for n in all_names]
-        train_windows = cut(
-            [k for k, i in zip(everything, inside) if not i], [n for n, i in zip(all_names, inside) if not i]
-        )
-        tracks = [k for k, i in zip(everything, inside) if i]
-        names = [n for n, i in zip(all_names, inside) if i]
-    model, margins, _ = fit(train_windows, level=0.99)
+        old_tracks, old_names = zip(*[(k, n) for k, n, i in zip(everything, all_names, inside) if not i])
+        tracks, names = zip(*[(k, n) for k, n, i in zip(everything, all_names, inside) if i])
+    model, margins, unseen = fit(cut(old_tracks, old_names), level=0.99)
+    _, margins_95, _ = fit(cut(old_tracks, old_names), level=0.95)  # the same network
+    memory = RouteMemory([*old_tracks, *tracks], [*old_names, *names])
+    blend = fit_blend(predict(model, unseen), unseen, memory.ahead(unseen))
+
     test = cut(tracks, names, every=1)
     times = np.unique(test.now[:, 0])
-    times = times[times % 60 == 0]
-    print(f"{len(set(names))} aircraft, {len(times)} instants, one per minute")
+    # Leave the first ten minutes: before that nobody has passed earlier.
+    times = times[(times % (60 * every) == 0) & (times >= times[0] + (600 if len(files) > 1 else 0))]
+    tasks, aircraft = [], []
+    for time in times:
+        now = test.pick(test.now[:, 0] == time)
+        network, large = predict(model, now), margins(now)
+        guesses = {
+            "physics": (constant_velocity(now), 0 * large),
+            "network": (network, large),
+            "routes": (follow_routes(blend, network, now, memory.ahead(now)), large),
+            "95 %": (network, margins_95(now)),
+        }
+        tasks.append((now, guesses, *positions(tracks, names, time, set(now.group))))
+        aircraft.append(len(now))
+    total = {}
+    with ProcessPoolExecutor(processes) as pool:
+        for count in pool.map(one_instant, tasks):
+            for key, n in count.items():
+                total[key] = total.get(key, 0) + n
 
-    for limit in (5, 10):
-        # 100 ft of tolerance: ADS-B altitude comes in steps of 25 ft for each aircraft.
-        minima = Minima(limit * NM, 900 * FT)
-        count = {k: [0, 0, 0] for k in ("0-60 s", "60-120 s", "120-300 s")}  # real, red, red or yellow
-        false = {"physics": 0, "red": 0, "yellow": 0}
-        physics_found = dict.fromkeys(count, 0)
-        for time in times:
-            now = test.pick(test.now[:, 0] == time)
-            if len(now) < 2:
-                continue
-            truth = real_losses(tracks, names, time, minima, set(now.group))
-            guess, size = predict(model, now), margins(now)
-            alerts = {frozenset((a.a, a.b)): a.level for a in find_alerts(now, guess, size, minima)}
-            plain = find_alerts(now, constant_velocity(now), 0 * size, minima)
-            plain = {frozenset((a.a, a.b)) for a in plain}
-            for pair, start in truth.items():
-                if start == 0:  # already lost: nothing to predict
-                    continue
-                key = "0-60 s" if start <= 60 else "60-120 s" if start <= 120 else "120-300 s"
-                count[key][0] += 1
-                count[key][1] += alerts.get(pair) == RED
-                count[key][2] += pair in alerts
-                physics_found[key] += pair in plain
-            for pair, level in alerts.items():
-                false[level] += pair not in truth
-            false["physics"] += len(plain - truth.keys())
+    print(f"Test on {files[-1].name}: {len(times)} instants, {np.mean(aircraft):.0f} aircraft in each one")
+    for limit in LIMITS:
         print(f"\nDanger = {limit} NM. Found of the real ones, by the time that was left")
-        for key, (real, red, any_) in count.items():
-            if real:
-                print(f"  {key:10s}{real:5d} real | physics {physics_found[key] / real:4.0%} | red {red / real:4.0%} | red or yellow {any_ / real:4.0%}")
-        per = {k: v / len(times) for k, v in false.items()}
-        print(f"  false alerts per instant: physics {per['physics']:.1f}, red {per['red']:.1f}, yellow {per['yellow']:.1f}")
+        for method in ("physics", "network", "routes", "95 %"):
+            line = f"  {method:8s}"
+            for key in KEYS:
+                real, red, yellow = (total.get((limit, method, key, w), 0) for w in ("real", RED, YELLOW))
+                if real:
+                    line += f" | {key}: {real} real, red {red / real:4.0%}, red+yellow {(red + yellow) / real:4.0%}"
+            false = [1000 * total.get((limit, method, "false", w), 0) / sum(aircraft) for w in (RED, YELLOW)]
+            print(line + f" | false per 1000 aircraft: red {false[0]:.1f}, yellow {false[1]:.1f}")
 
 
 if __name__ == "__main__":
-    main()
+    main(*map(int, sys.argv[1:]))
