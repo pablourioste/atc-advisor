@@ -28,7 +28,7 @@ GAIN = 15.0  # % over tuned physics, at the low end of its interval
 INSIDE = {"95": (0.94, 0.97), "99": (0.985, 1.0)}  # share of the errors inside the margins, at each horizon
 FALSE_RED = 1.0  # per 1000 aircraft, with the real minima (5 NM)
 WARNED = 0.98  # of the approaches below 10 NM, with 2 minutes or less left, margins of 99 %
-TUNED = (20, 30)  # s that a turn and a climb go on, for the physics to beat; see `tune_physics`
+TUNED = (15, 120)  # s that a turn and a climb go on, for the physics to beat: `tune_physics` on 10 December, 16 h
 
 
 def main(day, hours, every=5):
