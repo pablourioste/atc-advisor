@@ -9,13 +9,14 @@ import pytest
 from test_resolver import S, meeting
 
 from atc_advisor.controller import Controller
-from atc_advisor.engine import Airspace
+from atc_advisor.engine import Airspace, Clearance
 from atc_advisor.optimization.resolver import (
     Follower,
+    Manoeuvre,
     Order,
     _always_compatible,
     _option,
-    _started_late,
+    _search,
     _verified,
     advise,
     catalogue,
@@ -137,7 +138,7 @@ def test_a_late_start_is_the_same_path_further_along():
     nominal = _option(f, None, None, S)
     for order in (m for m in catalogue(f, S) if m.kind != "heading"):
         option = _option(f, order, nominal, S)
-        late = _started_late(f, order, nominal, option, S, ())
+        late = option.starts()[1]
         exact = fly(f, order, None, S.horizon, S.dt, S.late_reaction)
         assert np.abs(late.path - exact).max() < 1.0
 
@@ -147,3 +148,15 @@ def test_the_controller_remembers_when_each_order_was_given():
     (i, _), *_ = controller.update(100.0, crossing().flights).items()
     assert controller.pending(100.0, i)[0].start == S.reaction
     assert controller.pending(160.0, i)[0].start == S.reaction - 60.0
+
+
+@pytest.mark.parametrize("b_can_move", [True, False])
+def test_the_search_skips_the_cheap_plan_that_fails_if_the_pilot_is_late(b_can_move):
+    near, far = (_option(meeting("A", 0, offset=x), None, None, S) for x in (5000.0, 20000.0))
+    other = _option(meeting("B", 0), None, None, S)
+    cheap = replace(far, manoeuvre=Manoeuvre("speed", "cheap", Clearance(speed=1.0)), cost=1.0, late=near)
+    good = replace(far, manoeuvre=Manoeuvre("level", "good", Clearance(altitude=1.0)), cost=2.0)
+    options = {"A": [near, cheap, good], "B": [other]}
+    ids, others = (["A", "B"], []) if b_can_move else (["A"], [other])
+    plans, complete = _search(ids, options, others, S, lambda manoeuvres: 1e6)
+    assert complete and [p.manoeuvres["A"].text for p in plans] == ["good"]

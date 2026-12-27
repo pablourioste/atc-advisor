@@ -16,6 +16,7 @@ All the numbers in `Settings` are assumed, to be discussed with a controller.
 import heapq
 import math
 from dataclasses import dataclass, field, replace
+from functools import cache, partial
 from itertools import combinations, count, product
 
 import numpy as np
@@ -86,7 +87,13 @@ class _Option:
     high: np.ndarray
     cost: float = 0.0
     delay: float = 0.0
-    late: "_Option | None" = None  # the same manoeuvre, started late
+    late: object = None  # the same manoeuvre started late, or a function that flies it if needed
+
+    def starts(self):
+        """The option as planned and, if it has one, with the late start."""
+        if callable(self.late):
+            self.late = self.late()
+        return (self, self.late) if self.late else (self,)
 
 
 def advise(airspace, settings=Settings(), orders=None, refused=frozenset()):
@@ -132,11 +139,12 @@ def _solve(airspace, options, pairs, s, orders, refused):
             if (i, m.clearance) in refused:
                 continue
             option = _option(flights[i], m, nominal, s, orders.get(i, ()))
-            if option and all(_always_compatible(option, options[j][0], s) for j in fixed):
+            if option and all(_compatible(option, options[j][0], s.buffer, s) for j in fixed):
                 options[i].append(option)
 
     known = {}  # flights already flown by the check
-    plans, complete = _search(movable, options, s, lambda chosen: _verified(airspace, chosen, s, known, orders))
+    others = [options[j][0] for j in fixed]
+    plans, complete = _search(movable, options, others, s, lambda chosen: _verified(airspace, chosen, s, known, orders))
     plans = [replace(p, reason=_explain(p, in_time)) for p in plans]
     if plans:
         message = f"{len(plans)} safe option(s)."
@@ -263,7 +271,7 @@ def _weights(flight, error):
 def _option(flight, manoeuvre, nominal, s, orders=()):
     """Fly a manoeuvre with every weight. Return None if the aircraft is unable."""
     if hasattr(flight, "max_step"):
-        flight = replace(flight, max_step=1.0)  # faster; the final check uses the default step
+        flight = replace(flight, max_step=1.5)  # within 1 m of the default step, which the final check uses
     level = manoeuvre.clearance.altitude if manoeuvre else None
     changes_level = level is not None or abs(flight.target.altitude - flight.state.altitude) > 1
     changes_level = changes_level or any(o.manoeuvre.clearance.altitude is not None for o in orders)
@@ -285,7 +293,7 @@ def _option(flight, manoeuvre, nominal, s, orders=()):
             option.cost += s.per_1000_ft * abs(level - flight.target.altitude) / (1000 * FT)
             option.cost += s.wrong_level * _is_wrong_level(level, flight.target.heading)
         if s.late_reaction > s.reaction:
-            option.late = _started_late(flight, manoeuvre, nominal, option, s, orders)
+            option.late = partial(_started_late, flight, manoeuvre, nominal, option, s, orders)
     return option
 
 
@@ -341,23 +349,28 @@ def _always_compatible(a, b, s):
     """Compatible if both start on time, if one starts late and if both do."""
     return all(
         _compatible(x, y, s.buffer, s)
-        for x in ((a, a.late) if a.late else (a,))
-        for y in ((b, b.late) if b.late else (b,))
+        for x in a.starts()
+        for y in b.starts()
     )
 
 
 # --- 3. Search ---
 
 
-def _search(ids, options, s, verify):
+def _search(ids, options, others, s, verify):
     """Explore plans from the cheapest. Return (plans, True if the search was exhaustive)."""
-    known = {}
-
+    @cache
     def compatible(i, a, j, b):
-        key = (i, a, j, b)
-        if key not in known:
-            known[key] = _always_compatible(options[i][a], options[j][b], s)
-        return known[key]
+        return _compatible(options[i][a], options[j][b], s.buffer, s)
+
+    # Slow pilots are only checked when a plan is the next candidate: flying them takes time.
+    @cache
+    def alone_ok(i, a):
+        return all(_always_compatible(options[i][a], other, s) for other in others)
+
+    @cache
+    def late_ok(i, a, j, b):
+        return _always_compatible(options[i][a], options[j][b], s)
 
     plans, signatures, order = [], [], count()
     queue = [(0.0, next(order), ())]  # cost, tie-break, option index of the first aircraft
@@ -366,6 +379,10 @@ def _search(ids, options, s, verify):
             return plans, True
         cost, _, chosen = heapq.heappop(queue)
         n = len(chosen)
+        if n and not alone_ok(ids[n - 1], chosen[-1]):
+            continue
+        if not all(late_ok(ids[k], c, ids[n - 1], chosen[-1]) for k, c in enumerate(chosen[:-1])):
+            continue
         if n < len(ids):
             for index, option in enumerate(options[ids[n]]):
                 if all(compatible(ids[k], c, ids[n], index) for k, c in enumerate(chosen)):
