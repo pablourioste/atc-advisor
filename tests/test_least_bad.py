@@ -52,8 +52,9 @@ def test_nothing_is_proposed_when_no_manoeuvre_changes_anything():
     assert advice.plans == [] and advice.least_bad is None
 
 
-def test_it_is_the_best_of_all_the_combinations():
-    flights = [meeting(str(n), h, 60.0) for n, h in enumerate((0, 120, 240))]
+@pytest.mark.parametrize("arrivals", [(60, 60, 60), (45, 60, 75), (40, 40, 70), (30, 55, 50)])
+def test_it_is_the_best_of_all_the_combinations(arrivals):
+    flights = [meeting(str(n), 120 * n, float(t)) for n, t in enumerate(arrivals)]
     options = {}
     for f in flights:
         nominal = _option(f, None, None, SMALL)
