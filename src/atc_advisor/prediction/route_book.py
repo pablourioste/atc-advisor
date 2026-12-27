@@ -28,6 +28,7 @@ GAP = 300.0  # s without data: the path is cut there
 class RouteBook:
     def __init__(self, days, every=60.0):
         """`days` are arrays or tables with flight, id, time, lat, lon [deg] and alt [m], one for each day."""
+        # Small types and one column at a time: ten days are 50 million positions.
         parts, numbers, legs = [], [], 0
         for day in days:
             names, flight = np.unique(np.asarray(day["flight"]).astype("U8"), return_inverse=True)
@@ -44,18 +45,17 @@ class RouteBook:
             leg = legs + np.cumsum(new)
             legs = int(leg[-1])
             lat, lon = (np.radians(np.asarray(day[c], float)[order]) for c in ("lat", "lon"))
-            parts.append((lat, lon, np.asarray(day["alt"], float)[order], leg, time // DAY))
-            numbers.append(names[flight[order]])
-        lat, lon, alt, leg, date = (np.concatenate(c) for c in zip(*parts))
-        self.lat, self.lon, self.alt = (v.astype(np.float32) for v in (lat, lon, alt))
-        self.leg, self.date = leg.astype(np.int32), date.astype(np.int32)
-        self.end = np.searchsorted(leg, leg, side="right").astype(np.int32)
-        cell = _cell(lat, lon)
+            alt = np.asarray(day["alt"], float)[order]
+            small = (v.astype(np.float32) for v in (lat, lon, alt))
+            parts.append([*small, leg.astype(np.int32), (time // DAY).astype(np.int32), _cell(lat, lon)])
+            numbers.append((names, flight[order].astype(np.int32)))
+        self.lat, self.lon, self.alt, self.leg, self.date, cell = (np.concatenate([p.pop(0) for p in parts]) for _ in range(6))
+        self.end = np.searchsorted(self.leg, self.leg, side="right").astype(np.int32)
         self.by_cell = np.argsort(cell, kind="stable").astype(np.int32)
         self.cells = cell[self.by_cell]
-        names, number = np.unique(np.concatenate(numbers), return_inverse=True)
+        names = np.unique(np.concatenate([n for n, _ in numbers]))
         self.number_of = {n: i for i, n in enumerate(names)}
-        self.number = number.astype(np.int32)
+        self.number = np.concatenate([np.searchsorted(names, n).astype(np.int32)[f] for n, f in numbers])
 
     def ahead(self, windows, numbers=None):
         """Return (own, others), each (examples, MAX_PATHS, horizons, 2) in the frame of each example.
