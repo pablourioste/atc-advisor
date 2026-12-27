@@ -106,8 +106,9 @@ def main(every=5, processes=12):
 
     test = cut(tracks, names, every=1)
     times = np.unique(test.now[:, 0])
-    # Leave the first ten minutes: before that nobody has passed earlier.
-    times = times[(times % (60 * every) == 0) & (times >= times[0] + (600 if len(files) > 1 else 0))]
+    # Leave the first ten minutes (less in a short recording): before that few have passed earlier.
+    skip = min(600, (times[-1] - times[0]) / 3) if len(files) > 1 else 0
+    times = times[(times % (60 * every) == 0) & (times >= times[0] + skip)]
     tasks, aircraft = [], []
     for time in times:
         now = test.pick(test.now[:, 0] == time)
