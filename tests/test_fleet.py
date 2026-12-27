@@ -3,29 +3,21 @@ the recordings, is in examples/fleet_validation.py."""
 
 import math
 
+import numpy as np
 import pytest
 
 pytest.importorskip("openap")
 from atc_advisor.atmosphere import speed_of_sound
 from atc_advisor.engine import Airspace, Clearance
+from atc_advisor.fleet import FLEET, random_mass, random_type
 from atc_advisor.optimization.resolver import advise
 from atc_advisor.performance import THRUST_FACTOR, AircraftType, aircraft_type
 from atc_advisor.point_mass import PointMassFlight
 from atc_advisor.units import FPM, FT, NM
 
-# Typical real cruise of each type in the recordings of adsb.lol: level and median Mach number.
-FLEET = {
-    "A319": (360, 0.76), "A320": (360, 0.77), "A20N": (360, 0.77), "A321": (340, 0.78), "A21N": (350, 0.78),
-    "A332": (380, 0.81), "A333": (380, 0.81), "A359": (390, 0.85), "A388": (380, 0.85), "B734": (330, 0.74),
-    "B737": (370, 0.78), "B738": (360, 0.78), "B739": (350, 0.78), "B38M": (360, 0.78), "B39M": (350, 0.78),
-    "B744": (360, 0.84), "B748": (360, 0.84), "B752": (360, 0.79), "B763": (350, 0.80), "B772": (360, 0.83),
-    "B77W": (360, 0.83), "B788": (390, 0.85), "B789": (390, 0.84), "E170": (350, 0.76), "E75L": (350, 0.76),
-    "E190": (360, 0.78), "E195": (360, 0.77), "CRJ9": (350, 0.78),
-}  # fmt: skip
-
 
 def cruising(code, id="A", x=0.0, y=0.0, heading=0.0, level=None):
-    typical, mach = FLEET[code]
+    typical, mach, _ = FLEET[code]
     kind = aircraft_type(code)
     mass = max(0.72 * kind.max_mass, kind.min_mass)
     return PointMassFlight.cruising(id, x, y, (level or typical) * 100 * FT, mach, heading, mass, code)
@@ -76,3 +68,13 @@ def test_a_conflict_between_different_aircraft_is_solved():
     advice = advise(Airspace(flights))
     assert advice.conflicts and advice.plans
     assert all(plan.closest >= 5 * NM for plan in advice.plans)
+
+
+def test_random_aircraft_follow_the_real_frequencies():
+    rng = np.random.default_rng(0)
+    codes = [random_type(rng) for _ in range(4000)]
+    total = sum(seen for _, _, seen in FLEET.values())
+    assert codes.count("B738") / 4000 == pytest.approx(FLEET["B738"][2] / total, abs=0.02)
+    for code in FLEET:
+        kind = aircraft_type(code)
+        assert kind.min_mass <= random_mass(code, rng) <= kind.max_mass
