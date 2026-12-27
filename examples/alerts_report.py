@@ -3,8 +3,9 @@
 The networks are trained outside the region (or the recording) used for the test. Truth is the
 recorded path every 10 s. Real losses of 5 NM are very rare, so 10 NM is also tested as "danger".
 
-"network" uses the 99 % margins and "95 %" the smaller ones, with fewer false alerts. "routes" is
-the network corrected with the aircraft that passed earlier by the same place.
+"network" only looks at the last minute of each aircraft. "whole" also uses the aircraft that passed
+earlier by the same place. 95 and 99 are the sizes of the margins: smaller ones give fewer false
+alerts and miss more real ones.
 
 Run from the project folder:  python examples/alerts_report.py [minutes between instants] [processes]
 """
@@ -16,12 +17,12 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 from examine_session import ROOT
 from real_traffic_report import load
-from uncertainty_report import fit
 
 from atc_advisor.alerts import RED, YELLOW, _plane, find_alerts
 from atc_advisor.conflict import time_to_conflict
 from atc_advisor.prediction.model import predict
-from atc_advisor.prediction.routes import RouteMemory, fit_blend, follow_routes
+from atc_advisor.prediction.predictor import fit_predictor
+from atc_advisor.prediction.routes import RouteMemory
 from atc_advisor.prediction.windows import STEP, constant_velocity, cut
 from atc_advisor.rules import Minima
 from atc_advisor.units import FT, NM
@@ -99,10 +100,9 @@ def main(every=5, processes=12):
         inside = [n in west for n in all_names]
         old_tracks, old_names = zip(*[(k, n) for k, n, i in zip(everything, all_names, inside) if not i])
         tracks, names = zip(*[(k, n) for k, n, i in zip(everything, all_names, inside) if i])
-    model, margins, unseen = fit(cut(old_tracks, old_names), level=0.99)
-    _, margins_95, _ = fit(cut(old_tracks, old_names), level=0.95)  # the same network
     memory = RouteMemory([*old_tracks, *tracks], [*old_names, *names])
-    blend = fit_blend(predict(model, unseen), unseen, memory.ahead(unseen))
+    windows = cut(old_tracks, old_names, every=6)
+    normal, strict = (fit_predictor(windows, memory, level) for level in (0.95, 0.99))  # same network
 
     test = cut(tracks, names, every=1)
     times = np.unique(test.now[:, 0])
@@ -111,12 +111,13 @@ def main(every=5, processes=12):
     tasks, aircraft = [], []
     for time in times:
         now = test.pick(test.now[:, 0] == time)
-        network, large = predict(model, now), margins(now)
+        network = predict(normal.model, now)
         guesses = {
-            "physics": (constant_velocity(now), 0 * large),
-            "network": (network, large),
-            "routes": (follow_routes(blend, network, now, memory.ahead(now)), large),
-            "95 %": (network, margins_95(now)),
+            "physics": (constant_velocity(now), np.zeros((*network.shape[:2], 2))),
+            "network 95": (network, normal.base(now)),
+            "network 99": (network, strict.base(now)),
+            "whole 95": normal(now),
+            "whole 99": strict(now),
         }
         tasks.append((now, guesses, *positions(tracks, names, time, set(now.group))))
         aircraft.append(len(now))
@@ -129,8 +130,8 @@ def main(every=5, processes=12):
     print(f"Test on {files[-1].name}: {len(times)} instants, {np.mean(aircraft):.0f} aircraft in each one")
     for limit in LIMITS:
         print(f"\nDanger = {limit} NM. Found of the real ones, by the time that was left")
-        for method in ("physics", "network", "routes", "95 %"):
-            line = f"  {method:8s}"
+        for method in ("physics", "network 95", "network 99", "whole 95", "whole 99"):
+            line = f"  {method:11s}"
             for key in KEYS:
                 real, red, yellow = (total.get((limit, method, key, w), 0) for w in ("real", RED, YELLOW))
                 if real:
