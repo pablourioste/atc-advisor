@@ -107,11 +107,11 @@ function draw() {
     if (!real) { path(a.trail, "#56646e", 1.5); path(extra.paths[a.id], "#4b7f98", 1.5, [2, 5]); if (offer && offer.paths[a.id]) path(offer.paths[a.id], C.green, 2.5, [8, 5]); }
     else if (a.path && (a.id === hover || (picked && picked.includes(a.id)))) path([[a.x, a.y], ...a.path.map(p => flat(...p))], C.plane, 2, [4, 4]);
   }
-  for (const a of all) {
+  for (const labels of [true, false]) for (const a of all) {  // the labels first: they must not hide an aircraft
     const [x, y] = px([a.x, a.y]), level = state[a.id], color = level ? C[level] : C.plane, big = !real || level || a.id === hover;
-    if (!real || view.k > 6) { g.beginPath(); g.arc(x, y, 2.5 * view.k, 0, 7); g.strokeStyle = level ? color : "#3c4b55"; g.lineWidth = 1; g.stroke(); }
-    const s = big ? 8 : 5; g.save(); g.translate(x, y); g.rotate(a.heading); g.beginPath(); g.moveTo(0, -s); g.lineTo(s * .65, s * .8); g.lineTo(0, s * .4); g.lineTo(-s * .65, s * .8); g.closePath(); g.fillStyle = color; g.fill(); g.restore();
-    if (!real || a.id === hover || labelled.has(a.id) || level === "red" || (view.k > 6 && !real) || (view.k > 9)) {
+    if (!labels && (!real || view.k > 6)) { g.beginPath(); g.arc(x, y, 2.5 * view.k, 0, 7); g.strokeStyle = level ? color : "#3c4b55"; g.lineWidth = 1; g.stroke(); }
+    const s = big ? 8 : 5; if (!labels) { g.save(); g.translate(x, y); g.rotate(a.heading); g.beginPath(); g.moveTo(0, -s); g.lineTo(s * .65, s * .8); g.lineTo(0, s * .4); g.lineTo(-s * .65, s * .8); g.closePath(); g.fillStyle = color; g.fill(); g.restore(); }
+    if (labels && (!real || a.id === hover || labelled.has(a.id) || level === "red" || (view.k > 6 && !real) || view.k > 9)) {
       const arrow = a.trend > 0 ? "↑" : a.trend < 0 ? "↓" : "", fl = String(Math.round(a.level)).padStart(3, "0");
       const goal = !real && arrow ? String(Math.round(a.goal)).padStart(3, "0") : "";
       const lines = [`${a.id} ${a.type}${a.busy ? " ⟳" : ""}`, `FL${fl}${arrow}${goal} ${Math.round(a.speed)} kt`];
