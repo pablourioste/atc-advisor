@@ -157,6 +157,6 @@ def test_the_search_skips_the_cheap_plan_that_fails_if_the_pilot_is_late(b_can_m
     cheap = replace(far, manoeuvre=Manoeuvre("speed", "cheap", Clearance(speed=1.0)), cost=1.0, late=near)
     good = replace(far, manoeuvre=Manoeuvre("level", "good", Clearance(altitude=1.0)), cost=2.0)
     options = {"A": [near, cheap, good], "B": [other]}
-    ids, others = (["A", "B"], []) if b_can_move else (["A"], [other])
-    plans, complete = _search(ids, options, others, S, lambda manoeuvres: 1e6)
+    ids, others = (["A", "B"], {}) if b_can_move else (["A"], {"B": other})
+    plans, complete = _search(ids, options, others, S, lambda manoeuvres: 1e6, lambda *pair: ())
     assert complete and [p.manoeuvres["A"].text for p in plans] == ["good"]

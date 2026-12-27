@@ -21,6 +21,7 @@ FEATURE_SCALE = torch.tensor([5000.0, 500.0, 300.0, 10.0, 0.2, 5.0])
 MIRROR = torch.tensor([1.0, -1.0, 1.0, 1.0, -1.0, 1.0])  # y and track change sign
 MIRROR_OUT = torch.tensor([1.0, -1.0, 1.0])
 N_EXTRA = {False: 2, True: 5}  # speed, altitude; selected altitude: known or not, difference (fine and coarse)
+MOVING = 1.5  # m/s (300 ft/min): faster than this it climbs or descends
 TARGET_SCALE = torch.tensor([1000.0, 1000.0, 300.0])
 
 
@@ -84,7 +85,28 @@ def predict(model, windows):
     model.eval()
     with torch.no_grad():
         correction = model(*inputs(windows, uses_intent(model))) * TARGET_SCALE
-    return start_from(windows, uses_intent(model)) + correction.numpy().astype(float)
+    result = start_from(windows, uses_intent(model)) + correction.numpy().astype(float)
+    return up_to_selected(result, windows) if uses_intent(model) else result
+
+
+def up_to_selected(prediction, windows):
+    """Keep the expected altitude between the present one and the one that the pilot has selected.
+
+    A network trained with everybody predicts an average: some of the level aircraft will descend, so
+    all of them seem to sink 100 ft. That is a good average, but between two aircraft 1000 ft apart
+    it is a false alert. The ones that will get a new order are the business of the margins.
+
+    The selected altitude can be a minute old. If the aircraft already climbs or descends away from it,
+    there is a newer one that we do not know, and nothing is limited.
+    """
+    if windows.intent is None:
+        return prediction
+    left = windows.intent[:, None]
+    held = np.clip(prediction[:, :, 2], np.minimum(left, 0), np.maximum(left, 0))
+    climb = windows.past[:, -1, 5][:, None]
+    old = (np.abs(climb) > MOVING) & (left * climb <= 0)
+    prediction[:, :, 2] = np.where(np.isnan(left) | old, prediction[:, :, 2], held)
+    return prediction
 
 
 def train(train_set, validation_set, seed=0, epochs=60, patience=8, start=None, rate=1e-3, intent=False):

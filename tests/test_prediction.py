@@ -19,7 +19,7 @@ from atc_advisor.prediction.windows import (
 )
 
 torch = pytest.importorskip("torch")
-from atc_advisor.prediction.model import Corrector, predict, train
+from atc_advisor.prediction.model import Corrector, predict, train, up_to_selected
 from atc_advisor.prediction.uncertainty import conformal_quantile, errors, fit_margins, motion_now
 
 
@@ -182,3 +182,22 @@ def test_the_network_learns_a_climb_that_has_not_started():
         late = test.now[:, 0] == 210
         missed[intent] = np.abs(predict(model, test) - test.future)[late & up, -1, 2].mean()
     assert missed[True] < 0.3 * missed[False]
+
+
+def test_the_expected_altitude_never_passes_the_selected_one():
+    def ask(z, left, climb=0.0):
+        w = climbing(11000.0, climb)
+        w = w.pick(np.arange(len(w)) == 0)
+        w.intent = np.array([left])
+        guess = np.zeros((1, len(HORIZONS), 3))
+        guess[..., 2] = z
+        return up_to_selected(guess, w)[0, 0, 2]
+
+    assert ask(-40.0, 0.0) == 0  # level where it was told: it stays
+    assert ask(700.0, 600.0) == 600 and ask(-700.0, -600.0) == -600
+    assert ask(300.0, 600.0) == 300
+    assert ask(-50.0, 600.0) == 0  # it will not go the other way
+    assert ask(-50.0, np.nan) == -50  # not known: the network decides
+    assert ask(700.0, 600.0, climb=8.0) == 600
+    assert ask(-700.0, 0.0, climb=-8.0) == -700  # it already left that altitude: the value is old
+    assert ask(-700.0, 600.0, climb=-8.0) == -700
