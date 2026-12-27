@@ -1,8 +1,10 @@
-"""The exam of the whole predictor (network + earlier aircraft + margins) with the newest recording.
+"""The exam of the whole predictor (network + earlier aircraft + margins) with a recording never used.
 
 Everything is learned from the older recordings. The test only has aircraft that are not in them.
 
-Run from the project folder:  python examples/full_exam.py [newest recordings to ignore]
+Run from the project folder:
+    python examples/full_exam.py                          train with all but the newest of data/opensky
+    python examples/full_exam.py <test> <train> ...       choose the files, inside data/ (* is allowed)
 """
 
 import sys
@@ -20,9 +22,11 @@ from atc_advisor.prediction.windows import HORIZONS, cut, tune_physics, tuned_ph
 from atc_advisor.units import NM
 
 
-def main(ignore=0):
-    files = sorted((ROOT / "data" / "opensky").glob("states_*.csv.gz"))
-    files = files[: len(files) - ignore]
+def main(test="", *train):
+    if test:
+        files = [f for pattern in (*train, test) for f in sorted((ROOT / "data").glob(pattern))]
+    else:
+        files = sorted((ROOT / "data" / "opensky").glob("states_*.csv.gz"))
     old_tracks, old_names = load(files[:-1])
     new_tracks, new_names = load(files[-1:])
     old, new = cut(old_tracks, old_names, every=6), cut(new_tracks, new_names, every=6)
@@ -52,4 +56,4 @@ def main(ignore=0):
 
 
 if __name__ == "__main__":
-    main(*map(int, sys.argv[1:]))
+    main(*sys.argv[1:])

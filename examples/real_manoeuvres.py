@@ -55,11 +55,11 @@ def find(tracks, kind, wanted, seed=0):
     return found
 
 
-def fly_again(piece, kind, start):
+def fly_again(piece, kind, start, code="A320", mass=MASS, machs=(0.74, 0.80)):
     """The engine from the first row, with the order given after `start` seconds. (rows, 3)"""
     z, v = piece[0, 3], piece[0, 4]
-    mach = min(max(v / speed_of_sound(z), 0.74), 0.80)
-    flight = PointMassFlight.cruising("A", 0.0, 0.0, z, mach, 0.0, MASS)
+    mach = min(max(v / speed_of_sound(z), machs[0]), machs[1])
+    flight = PointMassFlight.cruising("A", 0.0, 0.0, z, mach, 0.0, mass, code)
     scale = v / flight.state.speed  # wind along the track, as seen in the ground speed
     order = Clearance(heading=piece[-1, 5] - piece[0, 5]) if kind == "turn" else Clearance(altitude=piece[-1, 3])
     path, given = [], False
@@ -72,14 +72,14 @@ def fly_again(piece, kind, start):
     return np.array(path)[:: int(STEP / 5)]
 
 
-def compare(piece, kind):
+def compare(piece, kind, **aircraft):
     x, y = to_frame(piece[:, 1], piece[:, 2], piece[0])
     real = np.column_stack([x, y, piece[:, 3]])
     axes = [0, 1] if kind == "turn" else [2]
     best = None
     for start in range(20, 75, 5):
         try:
-            path = fly_again(piece, kind, start)
+            path = fly_again(piece, kind, start, **aircraft)
         except ValueError:
             return None
         error = np.linalg.norm((path - real)[:, axes], axis=1)

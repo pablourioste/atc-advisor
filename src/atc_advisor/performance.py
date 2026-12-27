@@ -8,6 +8,7 @@ package and never copied into this repository.
 """
 
 import math
+import warnings
 from functools import lru_cache
 
 import numpy as np
@@ -15,25 +16,40 @@ import numpy as np
 from .atmosphere import G, cas_to_tas, density, speed_of_sound
 from .units import FPM, FT, KT
 
+# OpenAP has no cruise thrust for the engines of many large aircraft and uses a general formula, so
+# with it they cannot reach the levels where they fly every day. These factors make the climb rate
+# at 75 % of the maximum weight (assumed) equal to the median of real climbs of that type. They
+# hide errors of thrust AND of drag, so the fuel burnt by these types is less reliable.
+# Made by examples/fleet_calibration.py with data of adsb.lol (ODbL), and checked with other aircraft.
+THRUST_FACTOR = {
+    "A21N": 0.839, "A332": 1.15, "A333": 1.149, "A359": 1.176, "A388": 1.227, "B744": 1.265, "B748": 1.285,
+    "B763": 1.201, "B772": 1.257, "B77W": 1.221, "B788": 1.269, "B789": 1.187, "E170": 0.895,
+}  # fmt: skip
+
 FLOOR = 10000 * FT  # below this the en-route thrust and clean configuration stop being valid
 
 
 class AircraftType:
     """Drag, thrust and speed limits of one type in clean configuration."""
 
-    def __init__(self, code):
+    def __init__(self, code, thrust_factor=1.0):
         from openap import WRAP, Drag, FuelFlow, Thrust, prop
 
         data = prop.aircraft(code)
         self.code = code
+        # Some types have no drag data of their own. OpenAP says which similar aircraft to use, for
+        # example the A320neo for the A321neo. `borrowed` is that aircraft, or None.
+        drag, self.borrowed = _with_synonym(Drag, code)
+        climbs, _ = _with_synonym(WRAP, code)
+        fuel, _ = _with_synonym(FuelFlow, code)
         self.area = data["wing"]["area"]
         self.min_mass, self.max_mass = data["oew"], data["mtow"]
         self.ceiling = data["ceiling"]
         self.max_mach, self.max_cas = data["mmo"], data["vmo"] * KT
-        polar = Drag(code).polar["clean"]
+        polar = drag.polar["clean"]
         self.cd0, self.k = polar["cd0"], polar["k"]
         # Mean descent rate at constant Mach in real flights (positive number).
-        self.descent_rate = -WRAP(code).descent_vs_conmach()["default"]
+        self.descent_rate = -climbs.descent_vs_conmach()["default"]
 
         # OpenAP is slow to call one value at a time, so tabulate thrust once.
         self._heights = np.arange(FLOOR, self.ceiling + 200, 100.0)
@@ -42,10 +58,11 @@ class AircraftType:
         sound = np.array([speed_of_sound(v) for v in self._heights])[:, None]
         tas = (mach * sound / KT).ravel()
         thrust, feet = Thrust(code), h.ravel() / FT
-        self._climb = np.reshape(thrust.climb(tas, feet, 0), h.shape).tolist()
+        self.thrust_factor = thrust_factor
+        self._climb = np.reshape(thrust_factor * thrust.climb(tas, feet, 0), h.shape).tolist()
         self._idle = np.reshape(thrust.descent_idle(tas, feet), h.shape).tolist()
 
-        self._fuel = np.asarray(FuelFlow(code).at_thrust(np.arange(0, 250001, 500.0))).tolist()
+        self._fuel = np.asarray(fuel.at_thrust(np.arange(0, 250001, 500.0))).tolist()
 
     def fuel_flow(self, thrust):
         """Fuel burnt by all the engines [kg/s]."""
@@ -101,10 +118,19 @@ class AircraftType:
         )
 
 
+def _with_synonym(kind, code):
+    """Return (the OpenAP object, the similar type it had to use or None)."""
+    with warnings.catch_warnings(record=True) as notes:
+        warnings.simplefilter("always")
+        found = kind(code, use_synonym=True)
+    words = [str(n.message) for n in notes if "synonym" in str(n.message)]
+    return found, words[0].split("synonym ")[1].split()[0].upper() if words else None
+
+
 @lru_cache
 def aircraft_type(code):
     """Load each type only once, for example aircraft_type("A320")."""
-    return AircraftType(code)
+    return AircraftType(code, THRUST_FACTOR.get(code, 1.0))
 
 
 def _cell(value, start, step, size):

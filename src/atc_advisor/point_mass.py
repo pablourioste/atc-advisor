@@ -22,6 +22,7 @@ from dataclasses import astuple, dataclass, replace
 from .atmosphere import G, calm, speed_of_sound
 from .engine import Clearance, heading_change
 from .performance import AircraftType, aircraft_type
+from .units import FPM, FT
 
 MAX_STEP = 0.5  # s, default internal integration step
 
@@ -37,6 +38,10 @@ class Autopilot:
     vertical_acceleration: float = 0.5  # [m/s^2], about 0.05 g for comfort
     acceleration: float = 0.5  # [m/s^2], maximum change of airspeed
     climb_share: float = 0.3  # power kept for climbing while it also accelerates
+    # Real level changes of up to 4000 ft go down at about 1000 ft/min in every type, and longer
+    # descents at 1500-2200 (examples/fleet_validation.py). The engines at idle can still limit it.
+    long_descent: float = 1800 * FPM  # [m/s]
+    long_way: float = 4100 * FT  # still to go down, for that rate [m]
     # Time constants of the captures [s]
     heading_time: float = 10.0
     roll_time: float = 1.0
@@ -136,7 +141,7 @@ class PointMassFlight:
         dz = goal.altitude - z
         gentle = math.sqrt(pilot.vertical_acceleration * abs(dz))
         w_goal = math.copysign(min(abs(dz) / pilot.altitude_time, gentle), dz)
-        w_goal = max(w_goal, -self.type.descent_rate)
+        w_goal = max(w_goal, -max(self.type.descent_rate, pilot.long_descent if -dz > pilot.long_way else 0.0))
 
         # What the engines and the drag allow: w + V a / G = P, with P in [idle, climb].
         drag, idle, climb = self.type.forces(mass, v, z, bank)
