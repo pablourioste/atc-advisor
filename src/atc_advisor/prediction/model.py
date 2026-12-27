@@ -22,6 +22,8 @@ MIRROR = torch.tensor([1.0, -1.0, 1.0, 1.0, -1.0, 1.0])  # y and track change si
 MIRROR_OUT = torch.tensor([1.0, -1.0, 1.0])
 N_EXTRA = {False: 2, True: 5}  # speed, altitude; selected altitude: known or not, difference (fine and coarse)
 MOVING = 1.5  # m/s (300 ft/min): faster than this it climbs or descends
+LEVEL = 1.0  # m/s (200 ft/min): slower than this it is level
+AT = 15.24  # m (50 ft): this close to the selected altitude, the aircraft is at it
 TARGET_SCALE = torch.tensor([1000.0, 1000.0, 300.0])
 
 
@@ -96,16 +98,19 @@ def up_to_selected(prediction, windows):
     all of them seem to sink 100 ft. That is a good average, but between two aircraft 1000 ft apart
     it is a false alert. The ones that will get a new order are the business of the margins.
 
-    The selected altitude can be a minute old. If the aircraft already climbs or descends away from it,
-    there is a newer one that we do not know, and nothing is limited.
+    The selected altitude can be a minute old. If the aircraft climbs or descends away from it and is
+    more than 50 ft away, there is a newer one that we do not know, and nothing is limited: 83 to 100 % of
+    them really leave. Closer than that it is only a bump or the end of the level-off: about 80 % stay
+    (10 and 15 December 2026). If nothing is selected, or we do not know it, a level aircraft stays level.
     """
     if windows.intent is None:
         return prediction
     left = windows.intent[:, None]
     held = np.clip(prediction[:, :, 2], np.minimum(left, 0), np.maximum(left, 0))
     climb = windows.past[:, -1, 5][:, None]
-    old = (np.abs(climb) > MOVING) & (left * climb <= 0)
-    prediction[:, :, 2] = np.where(np.isnan(left) | old, prediction[:, :, 2], held)
+    old = (np.abs(climb) > MOVING) & (left * climb <= 0) & (np.abs(left) > AT)
+    free = np.where(np.isnan(left) & (np.abs(climb) < LEVEL), 0.0, prediction[:, :, 2])
+    prediction[:, :, 2] = np.where(np.isnan(left) | old, free, held)
     return prediction
 
 

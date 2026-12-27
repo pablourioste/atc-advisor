@@ -197,7 +197,11 @@ def test_the_expected_altitude_never_passes_the_selected_one():
     assert ask(700.0, 600.0) == 600 and ask(-700.0, -600.0) == -600
     assert ask(300.0, 600.0) == 300
     assert ask(-50.0, 600.0) == 0  # it will not go the other way
-    assert ask(-50.0, np.nan) == -50  # not known: the network decides
+    assert ask(-50.0, np.nan) == 0  # not known, but it is level: it stays level
+    assert ask(-50.0, np.nan, climb=-8.0) == -50  # not known and it moves: the network decides
     assert ask(700.0, 600.0, climb=8.0) == 600
-    assert ask(-700.0, 0.0, climb=-8.0) == -700  # it already left that altitude: the value is old
+    assert ask(-700.0, 30.0, climb=-8.0) == -700  # it already left that altitude: the value is old
+    assert ask(700.0, -30.0, climb=8.0) == 700
+    assert ask(-700.0, 0.0, climb=-3.0) == 0  # a bump, or the end of the level-off
+    assert ask(-700.0, 10.0, climb=-3.0) == 0
     assert ask(-700.0, 600.0, climb=-8.0) == -700
