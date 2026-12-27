@@ -23,7 +23,9 @@ class Controller:
         return [replace(o, start=o.start - (time - given)) for given, o in self.orders.get(flight_id, [])]
 
     def update(self, time, flights):
-        """Return the new orders, {flight id: Manoeuvre}, or {} if the present plan is still safe.
+        """Return the new orders, {flight id: Manoeuvre}, or {} if nothing has to change.
+
+        If there is no safe plan it gives the least bad one: look at `advice.plans` to know it.
 
         `flights` ({id: flight}) is what the radar sees now. The target of each one has the
         heading of its ROUTE, and the level and speed that its pilot has selected.
@@ -31,9 +33,10 @@ class Controller:
         s, airspace = self.settings, Airspace(flights.values())
         orders = {i: self.pending(time, i) for i in flights}
         self.advice = advise(airspace, s, orders, frozenset(self.refused))
-        if not self.advice.plans:
+        plan = self.advice.plans[0] if self.advice.plans else self.advice.least_bad
+        if plan is None:
             return {}
-        chosen = self.advice.plans[0].manoeuvres
+        chosen = plan.manoeuvres
         for i, manoeuvre in chosen.items():
             route = _route_point(flights[i], orders[i], s)
             self.orders.setdefault(i, []).append((time, Order(s.reaction, manoeuvre, route)))

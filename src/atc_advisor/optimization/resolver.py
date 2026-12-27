@@ -8,6 +8,7 @@
 3. Search. Choose one option per aircraft ("do nothing" is free) with the lowest total cost and
    every pair compatible. Plans are explored in order of cost, so the first one found is the
    global optimum OF THE CATALOGUE. There are no local minima, unlike IPOPT.
+   If no plan is safe, `least_bad` has the one that keeps the aircraft as far apart as possible.
 4. Independent check. Each plan is flown again with a finer step, and `conflict.py` decides.
 
 All the numbers in `Settings` are assumed, to be discussed with a controller.
@@ -51,6 +52,7 @@ class Settings:
     # Search
     suggestions: int = 3
     max_plans: int = 200_000
+    worth_it: float = 0.1  # an unsafe plan must recover this part of the minima to be proposed
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,7 @@ class Advice:
     conflicts: list  # what happens if nobody acts
     plans: list = field(default_factory=list)  # the cheapest first
     message: str = ""
+    least_bad: Plan | None = None  # NOT SAFE. Only when there are no plans and it helps clearly
 
 
 @dataclass
@@ -112,21 +115,6 @@ def advise(airspace, settings=Settings(), orders=None, refused=frozenset()):
     if all(_compatible(options[a][0], options[b][0], 0.0, s, soon) for a, b in pairs):
         return Advice([], message="No conflict expected.")
 
-    advice = _solve(airspace, options, pairs, s, orders, refused)
-    if not advice.plans and s.late_reaction > s.reaction:
-        quick = _solve(airspace, options, pairs, replace(s, late_reaction=s.reaction), orders, refused)
-        plans = [replace(p, needs_quick_pilots=True, reason=p.reason + QUICK) for p in quick.plans]
-        if plans:
-            return Advice(advice.conflicts, plans, f"{len(plans)} option(s), only if the pilots react quickly.")
-    return advice
-
-
-QUICK = " WARNING: separation could be lost if a pilot reacts late."
-
-
-def _solve(airspace, options, pairs, s, orders, refused):
-    flights, ids = airspace.flights, sorted(airspace.flights)
-    options = {i: list(o) for i, o in options.items()}
     conflicts = conflicts_along(ids, np.array([options[i][0].path for i in ids]), s.dt, s.minima)
     in_time = [c for c in conflicts if c.start < s.look_ahead]
     # Every pair that is not clean over the whole horizon, with the buffer.
@@ -142,17 +130,29 @@ def _solve(airspace, options, pairs, s, orders, refused):
             if option and all(_compatible(option, options[j][0], s.buffer, s) for j in fixed):
                 options[i].append(option)
 
-    known = {}  # flights already flown by the check
-    others = [options[j][0] for j in fixed]
-    plans, complete = _search(movable, options, others, s, lambda chosen: _verified(airspace, chosen, s, known, orders))
-    plans = [replace(p, reason=_explain(p, in_time)) for p in plans]
+    def solve(options, s):
+        known, others = {}, [options[j][0] for j in fixed]  # known: flights already flown by the check
+        verify = partial(_verified, airspace, s=s, known=known, orders=orders)
+        plans, complete = _search(movable, options, others, s, verify)
+        return [replace(p, reason=_explain(p, in_time)) for p in plans], complete
+
+    plans, complete = solve(options, s)
     if plans:
-        message = f"{len(plans)} safe option(s)."
-    elif complete:
+        return Advice(in_time, plans, f"{len(plans)} safe option(s).")
+    if s.late_reaction > s.reaction:  # the last resort: the same manoeuvres, only with quick pilots
+        quick = {i: [replace(o, late=None) for o in found] for i, found in options.items()}
+        plans, _ = solve(quick, replace(s, late_reaction=s.reaction))
+        plans = [replace(p, needs_quick_pilots=True, reason=p.reason + QUICK) for p in plans]
+        if plans:
+            return Advice(in_time, plans, f"{len(plans)} option(s), only if the pilots react quickly.")
+    if complete:
         message = "NO SAFE MANOEUVRE FOUND in the catalogue. The controller must act."
     else:
         message = "SEARCH LIMIT REACHED without a safe plan. The controller must act."
-    return Advice(in_time, plans, message)
+    return Advice(in_time, [], message, _least_bad(options, s, in_time) if in_time else None)
+
+
+QUICK = " WARNING: separation could be lost if a pilot reacts late."
 
 
 # --- 1. Catalogue ---
@@ -331,18 +331,23 @@ def _compatible(a, b, buffer, s, times=None):
     Between two samples the relative path is treated as straight. The altitudes of all the
     weights form a band, so the weights between the extremes are covered too.
     """
-    gap = (b.path - a.path)[:times, :2]
+    distance, vertical = (v[: times and times - 1] for v in _separations(a, b))
+    minimum = s.minima.horizontal + buffer + MAX_RELATIVE_ACCELERATION * s.dt**2 / 8
+    lost = (distance < minimum) & (vertical < s.minima.vertical - VERTICAL_TOLERANCE)
+    return not lost.any()
+
+
+def _separations(a, b):
+    """Smallest horizontal and vertical distance in each step, for the worst weights."""
+    gap = (b.path - a.path)[:, :2]
     start, move = gap[:-1], np.diff(gap, axis=0)
     speed_sq = np.einsum("ij,ij->i", move, move)
     t = np.clip(-np.einsum("ij,ij->i", start, move) / np.maximum(speed_sq, 1e-12), 0, 1)
     distance = np.linalg.norm(start + t[:, None] * move, axis=1)
-    radius = (a.radius + b.radius)[:times]
+    radius = a.radius + b.radius
     distance -= np.maximum(radius[:-1], radius[1:])
-    vertical = np.maximum(a.low - b.high, b.low - a.high)[:times]
-    vertical = np.minimum(vertical[:-1], vertical[1:])
-    minimum = s.minima.horizontal + buffer + MAX_RELATIVE_ACCELERATION * s.dt**2 / 8
-    lost = (distance < minimum) & (vertical < s.minima.vertical - VERTICAL_TOLERANCE)
-    return not lost.any()
+    vertical = np.maximum(a.low - b.high, b.low - a.high)
+    return np.maximum(distance, 0.0), np.maximum(np.minimum(vertical[:-1], vertical[1:]), 0.0)
 
 
 def _always_compatible(a, b, s):
@@ -405,6 +410,66 @@ def _search(ids, options, others, s, verify):
     return plans, False
 
 
+def _least_bad(options, s, conflicts):
+    """The plan with the smallest loss of separation, or None if none is clearly better than nothing.
+
+    It is compared by: the worst moment, then the seconds without separation, then the cost. The
+    first two are the mean of quick and slow pilots, because sometimes only the quick ones help.
+    None of them can go down when one more aircraft is added, so the first complete plan is the best.
+    """
+    ids = sorted(options)
+
+    @cache
+    def loss(i, a, j, b):
+        starts = [(x, y) for x in options[i][a].starts() for y in options[j][b].starts()]
+        worst, seconds = np.mean([_shortfall(x, y, s)[:2] for x, y in starts], axis=0)
+        return math.ceil(worst / 0.02) * 0.02, seconds  # 0.02 is 0.1 NM: less is not a difference
+
+    order = count()
+    queue = [((0.0, 0.0, 0.0), next(order), ())]
+    for _ in range(s.max_plans):
+        if not queue:
+            return None
+        (worst, seconds, cost), _, chosen = heapq.heappop(queue)
+        n = len(chosen)
+        if n == len(ids):
+            break
+        for index, option in enumerate(options[ids[n]]):
+            losses = [loss(ids[k], c, ids[n], index) for k, c in enumerate(chosen)] or [(0.0, 0.0)]
+            key = (max(worst, *(x[0] for x in losses)), seconds + sum(x[1] for x in losses), cost + option.cost)
+            heapq.heappush(queue, (key, next(order), (*chosen, index)))
+    else:
+        return None
+    nothing = max(loss(i, 0, j, 0)[0] for i, j in combinations(ids, 2))
+    moved = {i: options[i][c] for i, c in zip(ids, chosen) if options[i][c].manoeuvre}
+    if nothing - worst < s.worth_it:
+        return None
+    manoeuvres = {i: o.manoeuvre for i, o in moved.items()}
+    picked = [options[i][c] for i, c in zip(ids, chosen)]
+
+    def moment(when):  # when: 0 quick pilots, -1 slow ones
+        return max(_shortfall(a.starts()[when], b.starts()[when], s) for a, b in combinations(picked, 2))[2:]
+
+    (near, height), (near_late, height_late) = moment(0), moment(-1)
+    orders = "; ".join(f"{i}: {m.text}" for i, m in manoeuvres.items())
+    reason = (
+        f"NOT SAFE, but the best one found. {_problem(conflicts)}. {orders}. Worst moment: {near / NM:.1f} NM and "
+        f"{height / FT:.0f} ft with quick pilots, {near_late / NM:.1f} NM and {height_late / FT:.0f} ft with slow ones."
+    )
+    return Plan(manoeuvres, cost, sum(o.delay for o in moved.values()), near, reason)
+
+
+def _shortfall(a, b, s):
+    """(part of the minima missing at the worst moment, seconds lost, distance and height then).
+
+    0 is separated and 1 is a collision. At each moment the better of the two separations counts.
+    """
+    distance, vertical = _separations(a, b)
+    ratio = np.maximum(distance / s.minima.horizontal, vertical / (s.minima.vertical - VERTICAL_TOLERANCE))
+    k = int(ratio.argmin())
+    return max(0.0, 1.0 - float(ratio[k])), s.dt * float((ratio < 1).sum()), float(distance[k]), float(vertical[k])
+
+
 # --- 4. Independent check and explanation ---
 
 
@@ -440,11 +505,15 @@ def _verified(airspace, manoeuvres, s, known, orders, dt=1.0):
     return closest
 
 
-def _explain(plan, conflicts):
-    problem = "; ".join(
+def _problem(conflicts):
+    return "; ".join(
         f"{c.a} and {c.b} will be {c.distance / NM:.1f} NM apart (separation lost in {c.start:.0f} s)"
         for c in conflicts
     ) or "Separation could be lost, depending on the weight of the aircraft"
+
+
+def _explain(plan, conflicts):
+    problem = _problem(conflicts)
     orders = "; ".join(f"{i}: {m.text}" for i, m in plan.manoeuvres.items())
     if math.isinf(plan.closest):
         result = "at least 1000 ft between all aircraft at every moment"

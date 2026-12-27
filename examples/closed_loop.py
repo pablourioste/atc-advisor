@@ -39,8 +39,11 @@ def seen_by_radar(expected, follower):
     return replace(real, state=replace(s, mass=mass), target=target, wind=wind, autopilot=expected.autopilot)
 
 
-def fly_real(traffic, seed, look_again):
-    """Return (closest distance [NM], number of orders, number refused)."""
+def fly_real(traffic, seed, look_again, vertical=False):
+    """Return (closest distance [NM], number of orders, number refused).
+
+    With `vertical` it is the part of the minima that is kept at the worst moment, from 0 to 1.
+    """
     rng = np.random.default_rng([seed, 1])  # the same reality with and without the second look
     wind_error = rng.normal(size=4) * [15 * KT, 15 * KT, 8 * KT, 8 * KT]
     expected, followers = traffic.flights, {}
@@ -69,7 +72,10 @@ def fly_real(traffic, seed, look_again):
                 controller.finished(i, order.manoeuvre)
                 started[i].remove(order)
         for a, b in combinations([f.flight.state for f in followers.values()], 2):
-            if abs(a.altitude - b.altitude) < 990 * FT:
+            if vertical:
+                kept = max(math.hypot(a.x - b.x, a.y - b.y) / (5 * NM), abs(a.altitude - b.altitude) / (1000 * FT))
+                worst = min(worst, kept, 1.0)
+            elif abs(a.altitude - b.altitude) < 990 * FT:
                 worst = min(worst, math.hypot(a.x - b.x, a.y - b.y) / NM)
         for f in followers.values():
             f.advance(1.0)
