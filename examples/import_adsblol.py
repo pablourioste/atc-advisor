@@ -32,7 +32,8 @@ HOURS = (4, 8, 12, 16, 20)  # UTC, one hour each
 PER_TYPE = 400  # aircraft of each type in the fleet file
 FLEET = (
     "A20N A21N A319 A320 A321 A332 A333 A343 A359 A388 B38M B39M B734 B737 B738 B739 B744 B748 B752 B763 "
-    "B772 B77W B788 B789 E170 E75L E190 E195 CRJ9"
+    "B772 B77W B788 B789 E170 E75L E190 E195 CRJ9 "
+    "A306 A339 A35K B77L B78X BCS3 CRJ7 E295 E75S"
 ).split()
 COLUMNS = ["time", "lat", "lon", "alt", "speed", "track", "vz", "bank", "mach", "tas"]
 

@@ -30,17 +30,22 @@ class Controller:
         `flights` ({id: flight}) is what the radar sees now. The target of each one has the
         heading of its ROUTE, and the level and speed that its pilot has selected.
         """
-        s, airspace = self.settings, Airspace(flights.values())
+        advice = self.look(time, flights)
+        plan = advice.plans[0] if advice.plans else advice.least_bad
+        return self.accept(time, flights, plan) if plan else {}
+
+    def look(self, time, flights):
+        """Return the `Advice` for this moment, without giving any order: a person decides."""
         orders = {i: self.pending(time, i) for i in flights}
-        self.advice = advise(airspace, s, orders, frozenset(self.refused))
-        plan = self.advice.plans[0] if self.advice.plans else self.advice.least_bad
-        if plan is None:
-            return {}
-        chosen = plan.manoeuvres
-        for i, manoeuvre in chosen.items():
-            route = _route_point(flights[i], orders[i], s)
-            self.orders.setdefault(i, []).append((time, Order(s.reaction, manoeuvre, route)))
-        return chosen
+        self.advice = advise(Airspace(flights.values()), self.settings, orders, frozenset(self.refused))
+        return self.advice
+
+    def accept(self, time, flights, plan):
+        """Give the orders of a plan. `time` and `flights` must be the ones it was made for."""
+        for i, manoeuvre in plan.manoeuvres.items():
+            route = _route_point(flights[i], self.pending(time, i), self.settings)
+            self.orders.setdefault(i, []).append((time, Order(self.settings.reaction, manoeuvre, route)))
+        return plan.manoeuvres
 
     def finished(self, flight_id, manoeuvre):
         """The pilot reports it done: back on the route, or the new level or speed selected."""

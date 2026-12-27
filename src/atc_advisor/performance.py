@@ -24,6 +24,14 @@ from .units import FPM, FT, KT
 THRUST_FACTOR = {
     "A21N": 0.839, "A332": 1.15, "A333": 1.149, "A359": 1.176, "A388": 1.227, "B744": 1.265, "B748": 1.285,
     "B763": 1.201, "B772": 1.257, "B77W": 1.221, "B788": 1.269, "B789": 1.187, "E170": 0.895,
+    "A306": 1.259, "A339": 1.126, "A35K": 1.177, "B77L": 1.285, "B78X": 1.17,
+}  # fmt: skip
+
+# Types that OpenAP does not have at all. They fly with every number of the most similar one (our
+# choice, assumed): weights, wing and limits are NOT theirs. Only the thrust is adjusted to them.
+STAND_IN = {
+    "A306": "A332", "A339": "A333", "A35K": "A359", "B77L": "B77W", "B78X": "B789",
+    "BCS3": "A319", "CRJ7": "CRJ9", "E295": "E195", "E75S": "E75L",
 }  # fmt: skip
 
 FLOOR = 10000 * FT  # below this the en-route thrust and clean configuration stop being valid
@@ -35,11 +43,13 @@ class AircraftType:
     def __init__(self, code, thrust_factor=1.0):
         from openap import WRAP, Drag, FuelFlow, Thrust, prop
 
+        self.code, stand_in = code, STAND_IN.get(code)
+        code = stand_in or code
         data = prop.aircraft(code)
-        self.code = code
         # Some types have no drag data of their own. OpenAP says which similar aircraft to use, for
         # example the A320neo for the A321neo. `borrowed` is that aircraft, or None.
         drag, self.borrowed = _with_synonym(Drag, code)
+        self.borrowed = stand_in or self.borrowed
         climbs, _ = _with_synonym(WRAP, code)
         fuel, _ = _with_synonym(FuelFlow, code)
         self.area = data["wing"]["area"]

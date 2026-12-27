@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>ATC Advisor</title>
+<style>
+  :root { --bg:#12181d; --panel:#1a2228; --line:#303b43; --ink:#e8edf0; --soft:#9fadb6; --plane:#7fc4e8;
+          --red:#ff6b6b; --yellow:#f2c14e; --green:#5fd39a; }
+  * { box-sizing:border-box; }
+  body { margin:0; height:100vh; display:grid; grid-template:auto 1fr / 1fr 380px; background:var(--bg); color:var(--ink);
+         font:14px/1.45 "Segoe UI",system-ui,sans-serif; }
+  header { grid-column:1/3; display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; padding:8px 14px;
+           background:var(--panel); border-bottom:1px solid var(--line); }
+  button,select,input { font:inherit; color:var(--ink); background:#25303a; border:1px solid var(--line); border-radius:5px; padding:5px 11px; }
+  button { cursor:pointer; } button:hover { border-color:var(--soft); }
+  :focus-visible { outline:2px solid var(--plane); outline-offset:1px; }
+  button.on { background:var(--plane); color:#0c1418; border-color:var(--plane); }
+  button.yes { background:var(--green); color:#0c1a13; border-color:var(--green); font-weight:600; }
+  input[type=number] { width:74px; } input[type=range] { width:240px; padding:0; }
+  .group { display:flex; gap:8px; align-items:center; } .clock { font-variant-numeric:tabular-nums; min-width:62px; }
+  #map { position:relative; min-width:0; min-height:0; overflow:hidden; } canvas { display:block; cursor:grab; }
+  aside { background:var(--panel); border-left:1px solid var(--line); overflow:auto; padding:12px 14px; }
+  h2 { font-size:14px; margin:18px 0 6px; }
+  #status { padding:9px 11px; border-radius:6px; border-left:5px solid var(--green); background:#222c34; font-weight:600; }
+  #status.red { border-color:var(--red); } #status.yellow { border-color:var(--yellow); }
+  .card { border:1px solid var(--line); border-radius:6px; padding:9px 11px; margin:8px 0; }
+  .card:hover,.card.on { border-color:var(--plane); } .card.pick { cursor:pointer; }
+  .card .row { display:flex; gap:8px; margin-top:8px; }
+  .tag { font-weight:700; } .red .tag { color:var(--red); } .yellow .tag { color:var(--yellow); }
+  .soft { color:var(--soft); } .warn { color:var(--yellow); } .bad { color:var(--red); }
+  #log div { padding:2px 0; } [hidden] { display:none !important; }
+  @media (max-width:800px) { body { grid-template:auto 55vh auto / 1fr; height:auto; } header { grid-column:1; } aside { border-left:0; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="group"><button id="tabSim" class="on">Simulación</button><button id="tabReal">Tráfico real grabado</button></div>
+  <div class="group" id="simBar">
+    <select id="scenario" aria-label="Escenario">
+      <option value="crossing">Cruce a 90°</option><option value="head_on">De frente</option>
+      <option value="overtaking">Uno alcanza a otro</option><option value="climb_through">Uno sube a través del nivel del otro</option>
+      <option value="three_way">Tres a la vez</option><option value="no_conflict">Parece peligroso, pero es legal</option>
+      <option value="random">Tráfico aleatorio, aviones distintos</option>
+    </select>
+    <label id="seedBox" hidden>nº <input type="number" id="seed" value="16" min="0"></label>
+    <button id="restart">Empezar de nuevo</button>
+    <label><input type="checkbox" id="auto"> Aceptar solo la mejor</label>
+  </div>
+  <div class="group">
+    <button id="play">▶ Play</button>
+    <select id="speed" aria-label="Velocidad"><option value="1">x1</option><option value="5">x5</option><option value="10" selected>x10</option><option value="30">x30</option><option value="60">x60</option></select>
+    <span class="clock" id="clock"></span>
+  </div>
+  <div class="group" id="realBar" hidden>
+    <input type="range" id="when" min="0" max="2000" step="10" value="0" aria-label="Momento de la grabación">
+    <label>Margen de las amarillas <select id="margin"><option value="99">99 %: avisa más</option><option value="95">95 %: menos falsas</option></select></label>
+  </div>
+</header>
+<div id="map"><canvas id="canvas"></canvas></div>
+<aside>
+  <div id="status" role="status">Cargando…</div>
+  <div id="list"></div>
+  <div id="simExtra"><h2>Qué ha pasado</h2><div id="log" class="soft"></div></div>
+  <p class="soft">Rueda para acercar, arrastra para mover, doble clic para verlo todo. Los anillos miden 5 NM de diámetro: si dos se tocan al mismo nivel, están a 5 NM. Proyecto de aprendizaje, no es para uso real.</p>
+</aside>
+<script>
+const $ = id => document.getElementById(id), css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const C = Object.fromEntries(["bg","line","ink","soft","plane","red","yellow","green"].map(n => [n, css("--" + n)]));
+const CITIES = [["Barcelona",41.39,2.17],["Madrid",40.42,-3.70],["Lisboa",38.72,-9.14],["Valencia",39.47,-0.38],["Sevilla",37.39,-5.98],
+  ["Bilbao",43.26,-2.93],["Palma",39.57,2.65],["Oporto",41.15,-8.61],["Toulouse",43.60,1.44],["Marsella",43.30,5.37],["Málaga",36.72,-4.42],["A Coruña",43.37,-8.40]];
+let real = false, sim = null, extra = {paths:{}, conflicts:[], offers:[]}, known = -1, moment = null, chosen = 0, picked = null;
+let realPlaying = false, realAt = 0, busy = false, view = null, hover = null, failure = "";
+
+// --- Map ---
+const canvas = $("canvas"), g = canvas.getContext("2d");
+const flat = (lat, lon) => [(lon + 2.5) * 60 * Math.cos(40 * Math.PI / 180), (lat - 40) * 60];  // NM, enough to draw
+const px = p => [canvas.clientWidth / 2 + (p[0] - view.x) * view.k, canvas.clientHeight / 2 - (p[1] - view.y) * view.k];
+function planes() {
+  if (!real) return sim ? sim.flights : [];
+  return moment ? moment.aircraft.map(a => { const [x, y] = flat(a.lat, a.lon); return {...a, x, y, heading:a.track, trend: Math.abs(a.climb) < 300 ? 0 : Math.sign(a.climb)}; }) : [];
+}
+function fit() {
+  const p = planes(); if (!p.length) return;
+  const xs = p.map(a => a.x), ys = p.map(a => a.y), [l, r, b, t] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  view = {x:(l + r) / 2, y:(b + t) / 2, k:Math.min(canvas.clientWidth / (r - l + 24), canvas.clientHeight / (t - b + 24), 14)};
+}
+function path(points, color, width, dash = []) {
+  if (!points || points.length < 2) return;
+  g.beginPath(); points.forEach((p, n) => n ? g.lineTo(...px(p)) : g.moveTo(...px(p)));
+  g.strokeStyle = color; g.lineWidth = width; g.setLineDash(dash); g.stroke(); g.setLineDash([]);
+}
+function draw() {
+  const w = $("map").clientWidth, h = $("map").clientHeight, d = devicePixelRatio || 1;
+  if (canvas.width !== Math.round(w * d) || canvas.height !== Math.round(h * d)) { canvas.width = Math.round(w * d); canvas.height = Math.round(h * d); canvas.style.width = w + "px"; canvas.style.height = h + "px"; }
+  g.setTransform(d, 0, 0, d, 0, 0); g.fillStyle = C.bg; g.fillRect(0, 0, w, h);
+  const all = planes(); if (!all.length) return; if (!view) fit();
+  g.font = '12px "Segoe UI",sans-serif'; g.textAlign = "left";
+  if (real) for (const [name, lat, lon] of CITIES) { const [x, y] = px(flat(lat, lon)); g.fillStyle = "#5d6b75"; g.fillRect(x - 2, y - 2, 4, 4); g.fillText(name, x + 6, y + 4); }
+  const at = Object.fromEntries(all.map(a => [a.id, a])), state = {}, labelled = new Set();
+  const mark = (a, b, level) => { for (const i of [a, b]) if (state[i] !== "red") state[i] = level; };
+  let pairs = [];
+  if (real) { pairs = shownAlerts().map(a => [a.a, a.b, a.level]); if (picked) { labelled.add(picked[0]); labelled.add(picked[1]); } }
+  else pairs = [...extra.conflicts.map(c => [c.a, c.b, "red"]), ...sim.too_close.map(p => [...p, "red"])];
+  for (const [a, b, level] of pairs) { mark(a, b, level); if (at[a] && at[b]) path([[at[a].x, at[a].y], [at[b].x, at[b].y]], C[level], picked && picked[0] === a && picked[1] === b ? 3 : 1.3, level === "red" ? [] : [5, 4]); }
+  const offer = !real && extra.offers[chosen];
+  for (const a of all) {
+    if (!real) { path(a.trail, "#56646e", 1.5); path(extra.paths[a.id], "#4b7f98", 1.5, [2, 5]); if (offer && offer.paths[a.id]) path(offer.paths[a.id], C.green, 2.5, [8, 5]); }
+    else if (a.path && (a.id === hover || (picked && picked.includes(a.id)))) path([[a.x, a.y], ...a.path.map(p => flat(...p))], C.plane, 2, [4, 4]);
+  }
+  for (const a of all) {
+    const [x, y] = px([a.x, a.y]), level = state[a.id], color = level ? C[level] : C.plane, big = !real || level || a.id === hover;
+    if (!real || view.k > 6) { g.beginPath(); g.arc(x, y, 2.5 * view.k, 0, 7); g.strokeStyle = level ? color : "#3c4b55"; g.lineWidth = 1; g.stroke(); }
+    const s = big ? 8 : 5; g.save(); g.translate(x, y); g.rotate(a.heading); g.beginPath(); g.moveTo(0, -s); g.lineTo(s * .65, s * .8); g.lineTo(0, s * .4); g.lineTo(-s * .65, s * .8); g.closePath(); g.fillStyle = color; g.fill(); g.restore();
+    if (!real || a.id === hover || labelled.has(a.id) || level === "red" || (view.k > 6 && !real) || (view.k > 9)) {
+      const arrow = a.trend > 0 ? "↑" : a.trend < 0 ? "↓" : "", fl = String(Math.round(a.level)).padStart(3, "0");
+      const goal = !real && arrow ? String(Math.round(a.goal)).padStart(3, "0") : "";
+      const lines = [`${a.id} ${a.type}${a.busy ? " ⟳" : ""}`, `FL${fl}${arrow}${goal} ${Math.round(a.speed)} kt`];
+      const wide = Math.max(...lines.map(t => g.measureText(t).width)); g.fillStyle = "rgba(18,24,29,.8)"; g.fillRect(x + 11, y - 25, wide + 6, 32);
+      g.fillStyle = C.ink; g.fillText(lines[0], x + 14, y - 12); g.fillStyle = C.soft; g.fillText(lines[1], x + 14, y + 3);
+    }
+  }
+  const nm = [100, 50, 20, 10, 5].find(n => n * view.k < w / 4) || 5; g.fillStyle = C.soft; g.fillRect(16, h - 18, nm * view.k, 2); g.fillText(nm + " NM", 16, h - 24); g.fillText("N ↑", w - 34, 22);
+}
+const loop = () => { draw(); requestAnimationFrame(loop); };
+let drag = null;
+canvas.onmousedown = e => drag = [e.clientX, e.clientY]; window.onmouseup = () => drag = null;
+canvas.onmousemove = e => {
+  if (!view) return;
+  if (drag) { view.x -= (e.clientX - drag[0]) / view.k; view.y += (e.clientY - drag[1]) / view.k; drag = [e.clientX, e.clientY]; return; }
+  let best = 14; hover = null;
+  for (const a of planes()) { const [x, y] = px([a.x, a.y]), r = Math.hypot(x - e.offsetX, y - e.offsetY); if (r < best) { best = r; hover = a.id; } }
+};
+canvas.onwheel = e => { e.preventDefault(); if (!view) return; const f = Math.exp(-e.deltaY / 500), dx = (e.offsetX - canvas.clientWidth / 2) / view.k, dy = -(e.offsetY - canvas.clientHeight / 2) / view.k;
+  view.x += dx * (1 - 1 / f); view.y += dy * (1 - 1 / f); view.k *= f; };
+canvas.ondblclick = fit;
+
+// --- Side panel ---
+const clean = t => String(t).replace(/[&<>"]/g, c => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;"})[c]);
+const clock = s => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+let lastStatus = "", lastList = "", lastLog = "";
+function put(id, html, old) { if (html !== old) $(id).innerHTML = html; return html; }
+function status(text, level = "") { const key = level + text; if (key !== lastStatus) { $("status").textContent = text; $("status").className = level; lastStatus = key; } }
+
+function showSim() {
+  const s = sim; $("play").textContent = s.playing ? "⏸ Pausa" : "▶ Play"; $("clock").textContent = clock(s.time);
+  const closest = s.closest === null ? "nadie ha coincidido en altura" : `lo más cerca ha sido ${s.closest.toFixed(1)} NM`;
+  if (failure || s.error) status("FALLO, no te fíes de la pantalla: " + (failure || s.error), "red");
+  else if (s.too_close.length) status(`SEPARACIÓN PERDIDA AHORA: ${s.too_close.map(p => p.join(" y ")).join(", ")}`, "red");
+  else if (s.thinking) status("Calculando… (el tiempo está parado)", "yellow");
+  else if (s.waiting) status("Conflicto: decide tú", "red");
+  else if (s.time >= s.duration) status(`Fin: ${s.lost ? "se perdió la separación" : "separación mantenida"}, ${closest}`, s.lost ? "red" : "");
+  else status(`${s.playing ? "Sin conflictos previstos" : s.time ? "En pausa" : "Listo: dale a Play"}. Hasta ahora ${closest}${s.lost ? " (se perdió la separación)" : ""}`, s.lost ? "red" : "");
+  let html = "";
+  if (s.waiting) {
+    if (extra.conflicts.length) html += "<h2>Conflictos si nadie hace nada</h2>" + extra.conflicts.map(c => `<div class="card red"><span class="tag">● ${clean(c.a)} y ${clean(c.b)}</span><br>pierden los 5 NM en ${clock(c.at - s.time)} y llegan a ${c.distance.toFixed(1)} NM</div>`).join("");
+    else html += '<h2>Aviso</h2><div class="card yellow"><span class="tag">▲ Podrían acercarse demasiado</span><br>según el peso real de los aviones</div>';
+    html += "<h2>Propuestas, la más barata primero</h2>";
+    if (!extra.offers.length) html += '<p class="bad">No queda ninguna propuesta.</p>';
+    extra.offers.forEach((o, n) => { html += `<div class="card pick ${n === chosen ? "on" : ""}" data-pick="${n}">` + (o.safe ? "" : '<div class="bad"><b>NO ES SEGURA: es la menos mala</b></div>') +
+      o.orders.map(m => `<div><b>${clean(m.id)}</b>: ${clean(m.text)}<br><span class="soft">«${clean(m.radio)}»</span></div>`).join("") +
+      `<div>Quedan a ${o.closest === null ? "1000 ft o más en altura" : o.closest.toFixed(1) + " NM como mínimo"} · cambia el horario ${Math.round(o.delay)} s · coste ${Math.round(o.cost)}</div>` +
+      (o.quick ? '<div class="warn">▲ Solo vale si el piloto reacciona rápido</div>' : "") +
+      `<div class="row"><button class="yes" data-do="accept" data-n="${n}">Aceptar</button><button data-do="reject" data-n="${n}">Rechazar</button></div></div>`; });
+    html += '<button data-do="ignore">Seguir sin hacer nada</button>';
+  }
+  lastList = put("list", html, lastList);
+  lastLog = put("log", s.log.slice().reverse().map(e => `<div>${clock(e.time)} · ${clean(e.text)}</div>`).join("") || "Nada todavía.", lastLog);
+}
+const shownAlerts = () => moment ? moment.alerts[$("margin").value] : [];
+const isNow = a => a.now.distance < 5 && a.now.height < 900;
+function outcome(a) {
+  const r = a.really, close = r.distance < 5 && r.height < 900;
+  const text = `${r.distance.toFixed(1)} NM y ${Math.round(r.height)} ft`;
+  if (close) return `<span class="bad">Pasó de verdad: ${text}</span>`;
+  return r.complete ? `No pasó: en su peor momento, ${text}` : `No se sabe: uno salió de la grabación (hasta ahí, ${text})`;
+}
+function showReal() {
+  $("play").textContent = realPlaying ? "⏸ Pausa" : "▶ Play";
+  if (failure) return status("FALLO, no te fíes de la pantalla: " + failure, "red");
+  if (!moment) return status("Cargando la grabación y la red…", "yellow");
+  $("clock").textContent = moment.clock; $("when").max = moment.length; if (document.activeElement !== $("when") || realPlaying) $("when").value = moment.seconds;
+  const alerts = shownAlerts(), red = alerts.filter(a => a.level === "red"), blind = moment.aircraft.filter(a => !a.path).length;
+  status(`${moment.aircraft.length} aviones, ${red.length} ${red.length === 1 ? "roja" : "rojas"} y ${alerts.length - red.length} amarillas${blind ? `. ${blind} recién llegados aún sin vigilar` : ""}`, red.length ? "red" : alerts.length ? "yellow" : "");
+  const card = a => `<div class="card pick ${a.level} ${picked && picked[0] === a.a && picked[1] === a.b ? "on" : ""}" data-pair="${clean(a.a)}|${clean(a.b)}"><span class="tag">${a.level === "red" ? "● ROJA" : "▲ AMARILLA"}</span> ${clean(a.a)} y ${clean(a.b)}<br>` +
+    (isNow(a) ? "Ya están por debajo de los mínimos" : a.level === "red" ? `La red espera que se pierda la separación en ${clock(a.start)}` : `Podría perderse en ${clock(a.start)}`) +
+    `<br><span class="soft">Ahora: ${a.now.distance.toFixed(1)} NM y ${Math.round(a.now.height)} ft<br>Los 5 min siguientes: ${outcome(a)}</span></div>`;
+  lastList = put("list", "<h2>Alertas</h2>" + (alerts.map(card).join("") || "<p>Ninguna.</p>") +
+    '<p class="soft">Sin tierra ni sectores, solo aviones por encima de 7500 m. La red no ve los planes de vuelo ni las órdenes del controlador real: muchas alertas no llegan a nada porque alguien ya lo tenía previsto.</p>', lastList);
+}
+const show = () => real ? showReal() : sim && showSim();
+
+// --- Talking to the server ---
+async function ask(url, body) {
+  const r = await fetch(url, body && {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+  const answer = await r.json(); if (!r.ok) throw Error(answer.error); return answer;
+}
+const tell = body => ask("/simulation", {...body, version:known}).catch(e => { failure = e.message; });
+let generation = 0;
+async function pollSim() {
+  if (!real) try {
+    const mine = generation, s = await ask("/simulation?version=" + known);
+    if (mine === generation) { failure = "";
+      if (s.version !== known) { extra = {paths:s.paths, conflicts:s.conflicts, offers:s.offers}; known = s.version; chosen = 0; }
+      const fresh = !sim; sim = s; $("auto").checked = s.auto; if (fresh) view = null; show(); }
+  } catch (e) { failure = e.message === "Failed to fetch" ? "el programa está cerrado" : e.message; show(); }
+  setTimeout(pollSim, 120);
+}
+async function getMoment() {
+  if (busy) return; busy = true; const asked = realAt;
+  try { const m = await ask("/recorded?seconds=" + asked), fresh = !moment; failure = ""; if (real) { moment = m; if (fresh) view = null; } }
+  catch (e) { failure = e.message === "Failed to fetch" ? "el programa está cerrado" : e.message; realPlaying = false; }
+  busy = false; if (real) show(); if (asked !== realAt && !failure) getMoment();
+}
+let lastTick = performance.now(), owed = 0;
+setInterval(() => { const now = performance.now(), dt = (now - lastTick) / 1000; lastTick = now;
+  if (!real || !realPlaying || !moment) { owed = 0; return; }
+  owed += dt * +$("speed").value; if (owed < 10 || busy) return;
+  const jump = Math.floor(owed / 10) * 10; owed -= jump; if (realAt >= moment.length) { realPlaying = false; return show(); }
+  realAt = Math.min(realAt + jump, moment.length); getMoment(); }, 100);
+
+async function restart() {
+  const auto = $("auto").checked;  // the next answer of the server would clear it
+  generation++; await tell({do:"start", name:$("scenario").value, seed:+$("seed").value || 0});
+  await tell({do:"speed", value:+$("speed").value}); if (auto) await tell({do:"auto", value:true});
+  generation++; known = -1; sim = null; extra = {paths:{}, conflicts:[], offers:[]};
+}
+function mode(toReal) {
+  real = toReal; view = null; picked = hover = null; failure = ""; lastList = lastStatus = "";
+  $("tabReal").classList.toggle("on", real); $("tabSim").classList.toggle("on", !real);
+  $("simBar").hidden = real; $("realBar").hidden = !real; $("simExtra").hidden = real;
+  if (real) { tell({do:"play", value:false}); show(); getMoment(); } else { realPlaying = false; show(); }
+}
+$("tabSim").onclick = () => mode(false); $("tabReal").onclick = () => mode(true);
+$("scenario").onchange = () => { $("seedBox").hidden = $("scenario").value !== "random"; restart(); };
+$("seed").onchange = restart; $("restart").onclick = restart;
+$("auto").onchange = e => tell({do:"auto", value:e.target.checked});
+$("speed").onchange = e => tell({do:"speed", value:+e.target.value});
+$("play").onclick = () => { if (real) { realPlaying = !realPlaying; show(); } else if (sim) tell({do:"play", value:!sim.playing}); };
+$("when").oninput = e => { realAt = +e.target.value; getMoment(); }; $("margin").onchange = show;
+$("list").onclick = e => {
+  const b = e.target.closest("[data-do]"), card = e.target.closest("[data-pick]"), pair = e.target.closest("[data-pair]");
+  if (b) return tell({do:b.dataset.do, value:+b.dataset.n || 0});
+  if (card) { chosen = +card.dataset.pick; show(); }
+  if (pair) { picked = pair.dataset.pair.split("|"); const p = planes().filter(a => picked.includes(a.id));
+    if (p.length === 2) view = {x:(p[0].x + p[1].x) / 2, y:(p[0].y + p[1].y) / 2, k:Math.min(14, canvas.clientWidth / 3 / (Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) + 5))}; show(); }
+};
+pollSim(); loop();
+</script>
+</body>
+</html>

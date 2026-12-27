@@ -15,11 +15,11 @@ flowchart LR
     O --> C[Controller loop<br/>looks again, corrects]
     C --> O
     A -.next.-> O
-    A -.next.-> U[Screen]
-    O -.next.-> U
+    A --> U[Screen]
+    C --> U
 ```
 
-Solid lines work. Dotted lines are the next step.
+Solid lines work. The dotted line is the next step.
 
 | Piece | File | Contract |
 |---|---|---|
@@ -31,7 +31,9 @@ Solid lines work. Dotted lines are the next step.
 | Margin | `prediction/uncertainty.py` | `interfaces.MarginModel` |
 | Alerts | `alerts.py` | Any prediction, margin and `Minima` |
 | Manoeuvres | `optimization/resolver.py` | Any `FlightModel`; its options are in `Settings` |
-| Closed loop | `controller.py` | `update(time, flights)` returns the new orders |
+| Closed loop | `controller.py` | `update(time, flights)` returns the new orders. With a person: `look`, then `accept` |
+| Fleet | `fleet.py`, `performance.py` | 36 types. Checked with `examples/fleet_validation.py` |
+| Screen | `ui/`, `examples/screen.py` | `Simulation` and `Recorded` have no graphics, so another screen can use them |
 | Earlier aircraft on the route | `prediction/routes.py` | Same tracks as the recordings. **On trial**: see `examples/routes_report.py` |
 
 ## What can be added, and where it plugs in
