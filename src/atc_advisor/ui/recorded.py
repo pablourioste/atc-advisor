@@ -19,8 +19,12 @@ MINIMA = Minima(EN_ROUTE.horizontal, VERTICAL)
 
 
 class Recorded:
-    def __init__(self, tracks, names, predictors, types=None):
-        """`predictors` is {label: Predictor}. They must share the network and the memory."""
+    def __init__(self, tracks, names, predictors, types=None, numbers=None):
+        """`predictors` is {label: Predictor}. They must share the network and the memory.
+
+        `numbers(names, time)` returns the flight number of each aircraft at that time, or "".
+        """
+        self.numbers = numbers
         self.tracks, self.names, self.predictors, self.types = tracks, names, predictors, types or {}
         self.start = min(t[0, 0] for t in tracks)
         self.end = max(t[-1, 0] for t in tracks)
@@ -42,12 +46,15 @@ class Recorded:
         if not pieces:
             return unwatched, {label: [] for label in self.predictors}
         windows, alerts = cut(pieces, names, every=1), {}
+        if self.numbers:
+            windows.number = self.numbers(names, time)
         for label, predictor in self.predictors.items():
             prediction, margins = predictor(windows)
             alerts[label] = [self._judged(a, time) for a in find_alerts(windows, prediction, margins, MINIMA)]
         lat, lon = to_latlon(prediction[:, :, :2], windows.now)
         watched = [
             self._aircraft(name, piece[N_PAST - 1], np.column_stack([lat[n], lon[n]]))
+            | {"number": "" if windows.number is None else str(windows.number[n])}
             for n, (name, piece) in enumerate(zip(names, pieces))
         ]
         return watched + unwatched, alerts

@@ -31,6 +31,7 @@ from atc_advisor.units import FT, KT, NM
 ROOT = Path(__file__).parents[1]
 DURATION = 1200  # s of a simulation
 RECORDING = ROOT / "data" / "adsblol" / "traffic_20261215_12.csv.gz"
+ROUTES = "routes_20261215.csv.gz"  # of the day of the recording: only to know the flight numbers
 REGION = (35, 45, -11, 6)  # south, north, west, east [deg]
 WARM_UP = 1200  # s of the recording that only feed the memory of routes
 
@@ -245,12 +246,39 @@ class Recording:
         data = data[data.lat.between(south, north) & data.lon.between(west, east)]
         tracks, names = load([io.StringIO(data.to_csv(index=False))])
         memory = RouteMemory(tracks, names)
+        numbers, book = self._routes()
         # Our own files: loading a model from somebody else this way would not be safe.
-        predictors = {k: torch.load(p, weights_only=False).remember(memory) for k, p in models.items()}
+        predictors = {k: torch.load(p, weights_only=False).remember(memory, book) for k, p in models.items()}
         types = {str(i): t for i, t in zip(data.id, data.type) if isinstance(t, str)}
-        self.recorded = Recorded(tracks, names, predictors, types)
+        self.recorded = Recorded(tracks, names, predictors, types, numbers)
         self.first = math.ceil((self.recorded.start + WARM_UP) / 10) * 10
         self.last = int(self.recorded.end // 10) * 10 - 300  # the end is needed to judge the alerts
+
+    def _routes(self):
+        """The flight numbers of the day, and the book with the days before. Both only for the region."""
+        import pandas as pd
+        from route_book_report import flight_numbers
+
+        from atc_advisor.prediction.route_book import RouteBook
+
+        tables, (south, north, west, east) = {}, REGION
+        for file in sorted(RECORDING.parent.glob("routes_*.csv.gz")):
+            if file.name > ROUTES:
+                continue
+            small = file.with_name(f"screen_{file.name}")  # the first time takes a minute: keep the result
+            if not small.exists():
+                table = pd.read_csv(file, dtype={"flight": str, "id": str}, keep_default_na=False)
+                inside = table.lat.between(south - 1, north + 1) & table.lon.between(west - 1, east + 1)
+                table[inside].to_csv(small, index=False)
+            tables[file.name] = pd.read_csv(small, dtype={"flight": str, "id": str}, keep_default_na=False)
+        if len(tables) < 2 or ROUTES not in tables:
+            raise FileNotFoundError(f"missing files: {ROUTES} and the ones of some day before (examples/import_routes.py)")
+        today = tables.pop(ROUTES)
+
+        def numbers(names, when):
+            return flight_numbers(names, today, when)
+
+        return numbers, RouteBook(tables.values())
 
     def moment(self, seconds):
         with self.lock:
@@ -269,7 +297,7 @@ class Recording:
             "clock": time.strftime("%d/%m/%Y %H:%M:%S UTC", time.gmtime(when)),
             "aircraft": [
                 {
-                    "id": str(a["id"]), "type": a["type"], "lat": degrees([a["row"][1]])[0], "lon": degrees([a["row"][2]])[0],
+                    "id": str(a["id"]), "type": a["type"], "number": a.get("number", ""), "lat": degrees([a["row"][1]])[0], "lon": degrees([a["row"][2]])[0],
                     "level": a["row"][3] / FT / 100, "goal": goal(a["row"]), "speed": a["row"][4] / KT, "track": a["row"][5],
                     "climb": a["row"][6] / FT * 60, "path": None if a["path"] is None else [degrees(p) for p in a["path"]],
                 }

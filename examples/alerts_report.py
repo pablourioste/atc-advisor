@@ -10,7 +10,7 @@ alerts and miss more real ones.
 Run from the project folder:
     python examples/alerts_report.py [minutes between instants] [processes]
     python examples/alerts_report.py <minutes> <processes> <test> <train> ...    choose the files, inside
-        data/ (* is allowed), and compare with a network that knows the altitude selected by the pilot
+        data/adsblol (* is allowed), and compare without and with the routes of other days
 """
 
 import math
@@ -92,21 +92,35 @@ def one_instant(task):
 LIMITS = (5, 10)
 
 
-def compare_intent(every, processes, test, *train):
-    files = [f for pattern in train for f in sorted((ROOT / "data").glob(pattern))]
+def compare_book(every, processes, test, *train):
+    from route_book_report import FOLDER, book_of, flight_numbers, routes
+
+    files = [f for pattern in train for f in sorted(FOLDER.glob(pattern))]
     old_tracks, old_names = load(files)
-    tracks, names = load([ROOT / "data" / test])
+    tracks, names = load([FOLDER / test])
     # Nobody that the networks have seen, but everybody that passed earlier.
     memory, windows = RouteMemory(tracks, names), cut(old_tracks, old_names, every=9)
-    learned = RouteMemory(old_tracks, old_names)
+    learned, exam = RouteMemory(old_tracks, old_names), test.split("_")[1]
+    windows.number = np.full(len(windows), "", "U8")
+    for date in {f.name.split("_")[1] for f in files}:
+        table = routes(date)
+        mine = np.isin(windows.now[:, 0] // 86400, table["time"].iloc[:1] // 86400)
+        windows.number[mine] = flight_numbers(windows.group[mine], table, windows.now[mine, 0])
+    days = sorted(f.name[7:15] for f in FOLDER.glob("routes_*.csv.gz"))
+    book, _ = book_of(days, exam)
     methods = {
-        f"{name} {level * 100:.0f}": fit_predictor(windows, learned, level, intent=intent).remember(memory)
-        for name, intent in (("last minute", False), ("+ selected", True))
+        f"{name} {level * 100:.0f}": fit_predictor(windows, learned, level, intent=True, book=some)
+        for name, some in (("today", None), ("+ other days", book))
         for level in (0.95, 0.99)
     }
+    book, used = book_of([d for d in days if d < exam], exam)
+    print(f"The book has {used}", flush=True)
+    methods = {m: p.remember(memory, book if p.habits else None) for m, p in methods.items()}
     now = cut(tracks, names, every=1)
     times = np.unique(now.now[:, 0])
     times = times[(times % (60 * every) == 0) & (times >= times[0] + 600)]
+    now = now.pick(np.isin(now.now[:, 0], times))
+    now.number = flight_numbers(now.group, routes(exam), now.now[:, 0])
     tasks, aircraft = [], 0
     for time in times:
         here = now.pick(now.now[:, 0] == time)
@@ -179,6 +193,6 @@ def report(total, methods, aircraft):
 
 if __name__ == "__main__":
     if len(sys.argv) > 3:
-        compare_intent(int(sys.argv[1]), int(sys.argv[2]), *sys.argv[3:])
+        compare_book(int(sys.argv[1]), int(sys.argv[2]), *sys.argv[3:])
     else:
         main(*map(int, sys.argv[1:]))

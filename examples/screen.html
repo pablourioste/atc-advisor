@@ -114,7 +114,7 @@ function draw() {
     if (labels && (!real || a.id === hover || labelled.has(a.id) || level === "red" || (view.k > 6 && !real) || view.k > 9)) {
       const arrow = a.trend > 0 ? "↑" : a.trend < 0 ? "↓" : "", fl = String(Math.round(a.level)).padStart(3, "0");
       const goal = arrow && a.goal != null ? String(Math.round(a.goal)).padStart(3, "0") : "";
-      const lines = [`${a.id} ${a.type}${a.busy ? " ⟳" : ""}`, `FL${fl}${arrow}${goal} · ${Math.round(a.speed)} kt`];
+      const lines = [`${a.number || a.id} ${a.type}${a.busy ? " ⟳" : ""}`, `FL${fl}${arrow}${goal} · ${Math.round(a.speed)} kt`];
       const wide = Math.max(...lines.map(t => g.measureText(t).width)); g.fillStyle = "rgba(18,24,29,.8)"; g.fillRect(x + 11, y - 25, wide + 6, 32);
       g.fillStyle = C.ink; g.fillText(lines[0], x + 14, y - 12); g.fillStyle = C.soft; g.fillText(lines[1], x + 14, y + 3);
     }
@@ -159,7 +159,7 @@ function showSim() {
     extra.offers.forEach((o, n) => { html += `<div class="card pick ${n === chosen ? "on" : ""}" data-pick="${n}">` + (o.safe ? "" : '<div class="bad"><b>NO ES SEGURA: es la menos mala</b></div>') +
       o.orders.map(m => `<div><b>${clean(m.id)}</b>: ${clean(m.text)}<br><span class="soft">«${clean(m.radio)}»</span></div>`).join("") +
       `<div>Quedan a ${o.closest === null ? "1000 ft o más en altura" : o.closest.toFixed(1) + " NM como mínimo"} · cambia el horario ${Math.round(o.delay)} s · coste ${Math.round(o.cost)}</div>` +
-      o.wakes.map(e => `<div class="warn">▲ Estela: ${clean(e.to)} pasaría por la de ${clean(e.by)}</div>`).join("") +
+      (o.wakes || []).map(e => `<div class="warn">▲ Estela: ${clean(e.to)} pasaría por la de ${clean(e.by)}</div>`).join("") +
       (o.quick ? '<div class="warn">▲ Solo vale si el piloto reacciona rápido</div>' : "") +
       `<div class="row"><button class="yes" data-do="accept" data-n="${n}">Aceptar</button><button data-do="reject" data-n="${n}">Rechazar</button></div></div>`; });
     html += '<button data-do="ignore">Seguir sin hacer nada</button>';
@@ -170,6 +170,7 @@ function showSim() {
   lastLog = put("log", s.log.slice().reverse().map(e => `<div>${clock(e.time)} · ${clean(e.text)}</div>`).join("") || "Nada todavía.", lastLog);
 }
 const shownAlerts = () => moment ? moment.alerts[$("margin").value] : [];
+const nameOf = i => { const a = moment.aircraft.find(p => p.id === i); return clean(a && a.number || i); };
 const isNow = a => a.now.distance < 5 && a.now.height < 900;
 function outcome(a) {
   const r = a.really, close = r.distance < 5 && r.height < 900;
@@ -184,11 +185,11 @@ function showReal() {
   $("clock").textContent = moment.clock; $("when").max = moment.length; if (document.activeElement !== $("when") || realPlaying) $("when").value = moment.seconds;
   const alerts = shownAlerts(), red = alerts.filter(a => a.level === "red"), blind = moment.aircraft.filter(a => !a.path).length;
   status(`${moment.aircraft.length} aviones, ${red.length} ${red.length === 1 ? "roja" : "rojas"} y ${alerts.length - red.length} amarillas${blind ? `. ${blind} recién llegados aún sin vigilar` : ""}`, red.length ? "red" : alerts.length ? "yellow" : "");
-  const card = a => `<div class="card pick ${a.level} ${picked && picked[0] === a.a && picked[1] === a.b ? "on" : ""}" data-pair="${clean(a.a)}|${clean(a.b)}"><span class="tag">${a.level === "red" ? "● ROJA" : "▲ AMARILLA"}</span> ${clean(a.a)} y ${clean(a.b)}<br>` +
+  const card = a => `<div class="card pick ${a.level} ${picked && picked[0] === a.a && picked[1] === a.b ? "on" : ""}" data-pair="${clean(a.a)}|${clean(a.b)}"><span class="tag">${a.level === "red" ? "● ROJA" : "▲ AMARILLA"}</span> ${nameOf(a.a)} y ${nameOf(a.b)}<br>` +
     (isNow(a) ? "Ya están por debajo de los mínimos" : a.level === "red" ? `La red espera que se pierda la separación en ${clock(a.start)}` : `Podría perderse en ${clock(a.start)}`) +
     `<br><span class="soft">Ahora: ${a.now.distance.toFixed(1)} NM y ${Math.round(a.now.height)} ft<br>Los 5 min siguientes: ${outcome(a)}</span></div>`;
   lastList = put("list", "<h2>Alertas</h2>" + (alerts.map(card).join("") || "<p>Ninguna.</p>") +
-    '<p class="soft">Sin tierra ni sectores, solo aviones por encima de 7500 m. La red no ve los planes de vuelo ni las órdenes del controlador real: muchas alertas no llegan a nada porque alguien ya lo tenía previsto.</p>', lastList);
+    '<p class="soft">Sin tierra ni sectores, solo aviones por encima de 7500 m. La red sabe por dónde fueron otros vuelos los días anteriores, pero no ve los planes de vuelo ni las órdenes del controlador real: muchas alertas no llegan a nada porque alguien ya lo tenía previsto.</p>', lastList);
 }
 const show = () => real ? showReal() : sim && showSim();
 
@@ -203,7 +204,7 @@ async function pollSim() {
   if (!real) try {
     const mine = generation, s = await ask("/simulation?version=" + known);
     if (mine === generation) { failure = "";
-      if (s.version !== known) { extra = {paths:s.paths, conflicts:s.conflicts, offers:s.offers, wakes:s.wakes}; known = s.version; chosen = 0; }
+      if (s.version !== known) { extra = {paths:s.paths, conflicts:s.conflicts, offers:s.offers, wakes:s.wakes || []}; known = s.version; chosen = 0; }
       const fresh = !sim; sim = s; $("auto").checked = s.auto; if (fresh) view = null; show(); }
   } catch (e) { failure = e.message === "Failed to fetch" ? "el programa está cerrado" : e.message; show(); }
   setTimeout(pollSim, 120);

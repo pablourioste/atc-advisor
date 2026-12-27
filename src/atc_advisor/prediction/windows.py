@@ -31,13 +31,13 @@ class Windows:
     group: np.ndarray  # (examples,) id of the aircraft, to split without leaks
     now: np.ndarray  # (examples, 4): time, latitude, longitude, track angle
     intent: np.ndarray | None = None  # (examples,): selected altitude - present one, or NaN
+    number: np.ndarray | None = None  # (examples,): flight number, or "" (only for `RouteBook`)
 
     def __len__(self):
         return len(self.past)
 
     def pick(self, mask):
-        intent = None if self.intent is None else self.intent[mask]
-        return Windows(self.past[mask], self.altitude[mask], self.future[mask], self.group[mask], self.now[mask], intent)
+        return Windows(**{k: None if v is None else v[mask] for k, v in vars(self).items()})
 
 
 def cut(tracks, groups, every=3):

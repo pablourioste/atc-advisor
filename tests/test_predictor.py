@@ -2,6 +2,7 @@ import numpy as np
 
 from atc_advisor.prediction import predictor as module
 from atc_advisor.prediction.predictor import AGREE, LEAVE, NOBODY, _calibrate, earlier_say, fit_predictor
+from atc_advisor.prediction.route_book import RouteBook
 from atc_advisor.prediction.routes import RouteMemory
 from atc_advisor.prediction.windows import HORIZONS, cut
 from test_routes import track
@@ -56,3 +57,37 @@ def test_remember_changes_only_the_memory():
     fitted = fit_predictor(cut(tracks, names), RouteMemory(tracks, names))
     empty = fitted.remember(RouteMemory(tracks[:1], ["none"]))
     assert empty.model is fitted.model and empty.memory is not fitted.memory
+
+
+def test_the_routes_of_other_days_show_the_turns_and_shrink_the_margins(monkeypatch):
+    """Half of the flights turn at a waypoint. Only their number says which ones."""
+    from test_route_book import day
+
+    monkeypatch.setattr(module, "SMALLEST_GROUP", 100)
+    rng = np.random.default_rng(2)
+    tracks, names, before = [], [], []
+    for n in range(120):
+        turn_at = 80000.0 if n % 2 else 1e9
+        tracks.append(track(4000.0 * n, rng.uniform(220, 240), turn_at=turn_at))
+        names.append(f"F{n}")
+        before.append((f"F{n}", f"x{n}", track(4000.0 * n, rng.uniform(220, 240), turn_at=turn_at)))
+    for t in tracks:
+        t[:, 0] += 7 * 86400  # after every day of the book
+    windows = cut(tracks, names)
+    windows.number = windows.group
+    empty, book = RouteMemory(tracks[:1], ["none"]), RouteBook([day(*before)])
+    old = windows.pick(np.isin(windows.group, names[:90]))
+    new = windows.pick(np.isin(windows.group, names[90:]))
+    alone, whole = fit_predictor(old, empty), fit_predictor(old, empty, book=book)
+    will_turn = new.pick(np.abs(new.now[:, 1] * 6371000 - 60000) < 15000)
+    error = {}
+    for name, p in (("alone", alone), ("whole", whole)):
+        guess, margin = p(will_turn)
+        gap = np.linalg.norm((guess - will_turn.future)[:, 4, :2], axis=1)
+        error[name] = gap.mean()
+        guess, margin = p(new)
+        assert (np.linalg.norm((guess - new.future)[..., :2], axis=-1) <= margin[..., 0]).mean() > 0.90
+    assert error["whole"] < 0.35 * error["alone"]
+    # Saved without the book and the memory, and used again with them.
+    again = whole.remember(None).remember(empty, book)
+    assert np.array_equal(again(new)[0], whole(new)[0])
