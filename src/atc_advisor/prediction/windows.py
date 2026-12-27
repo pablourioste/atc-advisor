@@ -2,6 +2,9 @@
 
 A track is an array with one row every STEP seconds and the columns
     time, latitude, longitude, altitude, ground speed, track angle, vertical rate   (radians, SI)
+and, if the source has it, the altitude that the pilot has selected in the autopilot (NaN where it
+is not known). The selected heading was also tried, and it did not improve anything: many aircraft
+follow their route with an old value still there.
 
 Each example is seen from the aircraft: its last position is the origin, x points forward along
 its track and y to the right. The projection is azimuthal equidistant around that position, so a
@@ -27,17 +30,19 @@ class Windows:
     future: np.ndarray  # (examples, horizons, 3): x, y, altitude - now
     group: np.ndarray  # (examples,) id of the aircraft, to split without leaks
     now: np.ndarray  # (examples, 4): time, latitude, longitude, track angle
+    intent: np.ndarray | None = None  # (examples,): selected altitude - present one, or NaN
 
     def __len__(self):
         return len(self.past)
 
     def pick(self, mask):
-        return Windows(self.past[mask], self.altitude[mask], self.future[mask], self.group[mask], self.now[mask])
+        intent = None if self.intent is None else self.intent[mask]
+        return Windows(self.past[mask], self.altitude[mask], self.future[mask], self.group[mask], self.now[mask], intent)
 
 
 def cut(tracks, groups, every=3):
     """Cut every track into examples, one each `every` rows."""
-    past, altitude, future, group, present = [], [], [], [], []
+    past, altitude, future, group, present, intent = [], [], [], [], [], []
     ahead = [round(h / STEP) for h in HORIZONS]
     for track, name in zip(tracks, groups):
         for i in range(N_PAST - 1, len(track) - ahead[-1], every):
@@ -51,7 +56,8 @@ def cut(tracks, groups, every=3):
             altitude.append(now[3])
             group.append(name)
             present.append(now[[0, 1, 2, 5]])
-    return Windows(np.array(past), np.array(altitude), np.array(future), np.array(group), np.array(present))
+            intent.append(now[7] - now[3] if len(now) > 7 else np.nan)
+    return Windows(*map(np.array, (past, altitude, future, group, present, intent)))
 
 
 def to_frame(lat, lon, now):
@@ -94,6 +100,16 @@ def constant_velocity(windows):
     t = np.array(HORIZONS, dtype=float)
     x = speed[:, None] * t
     return np.stack([x, np.zeros_like(x), climb[:, None] * t], axis=-1)
+
+
+def physics(windows):
+    """Constant velocity, but a climb or descent stops at the altitude that the pilot has selected."""
+    result = constant_velocity(windows)
+    if windows.intent is not None:
+        left, z = windows.intent[:, None], result[:, :, 2]
+        towards = left * z > 0  # False if it is not known
+        result[:, :, 2] = np.where(towards & (np.abs(z) > np.abs(left)), left, z)
+    return result
 
 
 def tuned_physics(windows, turn_time, climb_time):

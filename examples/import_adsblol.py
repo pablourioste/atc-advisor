@@ -4,7 +4,8 @@ Source: https://github.com/adsblol/globe_history_2026, Open Database License (OD
 to name the source, and to share databases made from it under the same licence.
 
 It reads the downloaded parts without unpacking them and writes into data/adsblol/:
-    traffic_<day>_<hour>.csv.gz   everybody above 7500 m during one hour, like collect_opensky.py
+    traffic_<day>_<hour>.csv.gz   everybody above 7500 m during one hour, like collect_opensky.py, and
+                                  the altitude that the pilot has selected
     fleet_<day>_<type>.csv.gz     whole flights of one type that the engine can fly, with the Mach
                                   number, airspeed and bank that the aircraft transmit
 
@@ -35,7 +36,8 @@ FLEET = (
     "B772 B77W B788 B789 E170 E75L E190 E195 CRJ9 "
     "A306 A339 A35K B77L B78X BCS3 CRJ7 E295 E75S"
 ).split()
-COLUMNS = ["time", "lat", "lon", "alt", "speed", "track", "vz", "bank", "mach", "tas"]
+COLUMNS = ["time", "lat", "lon", "alt", "speed", "track", "vz", "bank", "mach", "tas", "sel_alt"]
+KEPT = 90.0  # s that a selected value is remembered: the archive writes them about every 65 s
 
 
 class Parts(io.RawIOBase):
@@ -63,9 +65,11 @@ class Parts(io.RawIOBase):
 def read_trace(raw):
     """Return (id, type, rows) of one aircraft, only ADS-B positions above LOWEST, in SI and degrees."""
     d = json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
-    rows, start = [], d["timestamp"]
+    rows, start, chosen = [], d["timestamp"], (-np.inf, np.nan)
     for p in d["trace"]:
         height = p[3]
+        if p[8]:
+            chosen = (p[0], p[8].get("nav_altitude_mcp", np.nan) * FT)
         # Not on the ground, not a geometric altitude, not a stale position, measured by ADS-B.
         if not isinstance(height, (int, float)) or height * FT < LOWEST or p[6] & 9 or not str(p[9]).startswith("adsb"):
             continue
@@ -76,6 +80,7 @@ def read_trace(raw):
         rows.append([
             start + p[0], p[1], p[2], height * FT, p[4] * KT, p[5], p[7] * FPM,
             np.nan if bank is None else bank, more.get("mach", np.nan), more.get("tas", np.nan) * KT,
+            chosen[1] if p[0] - chosen[0] <= KEPT else np.nan,
         ])
     return d["icao"], d.get("t") or "", np.array(rows, dtype=float).reshape(-1, len(COLUMNS))
 
@@ -127,7 +132,7 @@ def keep(results, midnight, traffic, fleet, count):
         for hour, tables in traffic.items():
             inside = (rows[:, 0] >= midnight + 3600 * hour) & (rows[:, 0] < midnight + 3600 * (hour + 1))
             if inside.sum() > 20:
-                tables.append(table.loc[inside, ["id", "time", "lon", "lat", "alt", "speed", "track", "vz", "type"]])
+                tables.append(table.loc[inside, ["id", "time", "lon", "lat", "alt", "speed", "track", "vz", "type", "sel_alt"]])
         if kind in FLEET and count[kind] < PER_TYPE:
             count[kind] += 1
             fleet.append(table)

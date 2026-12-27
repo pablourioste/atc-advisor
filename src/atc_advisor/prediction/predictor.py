@@ -50,11 +50,11 @@ def earlier_say(network, paths):
     return np.where(fastest < 0, NOBODY, np.where(fastest > LEAVING, LEAVE, AGREE))
 
 
-def fit_predictor(windows, memory, level=0.95, seed=1):
+def fit_predictor(windows, memory, level=0.95, seed=1, intent=False):
     """Train on aircraft of `windows`. Each step uses aircraft that the ones before did not see."""
     learn, check, rest = split(windows, seed, shares=(0.50, 0.12))
     trust, _, calibration = split(rest, seed + 1, shares=(0.50, 0.0))
-    model, _ = train(learn, check)
+    model, _ = train(learn, check, intent=intent)
     blend = fit_blend(predict(model, trust), trust, memory.ahead(trust))
     base = fit_margins(model, learn, check, calibration, level=level)
 

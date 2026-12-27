@@ -31,6 +31,7 @@ Solid lines work. The dotted line is the next step.
 | Margin | `prediction/uncertainty.py` | `interfaces.MarginModel` |
 | Alerts | `alerts.py` | Any prediction, margin and `Minima` |
 | Manoeuvres | `optimization/resolver.py` | Any `FlightModel`; its options are in `Settings` |
+| Wake turbulence in cruise | `wake.py` | A cost and a warning for the resolver, never a separation rule |
 | Closed loop | `controller.py` | `update(time, flights)` returns the new orders. With a person: `look`, then `accept` |
 | Fleet | `fleet.py`, `performance.py` | 36 types. Checked with `examples/fleet_validation.py` |
 | Screen | `ui/`, `examples/screen.py` | `Simulation` and `Recorded` have no graphics, so another screen can use them |
@@ -50,7 +51,7 @@ Solid lines work. The dotted line is the next step.
 
 Two known limits of the present contracts:
 
-- `Minima` is one pair of numbers for everybody. Wake turbulence needs a function of the two aircraft.
+- `Minima` is one pair of numbers for everybody. The wake separation of the approach needs a function of the two aircraft.
 - `Clearance` holds heading, speed and level. Routes, holdings and approaches need new kinds of clearance.
 
 They are not built now, because without a real case the design would be a guess.

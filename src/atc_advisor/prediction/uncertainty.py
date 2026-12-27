@@ -20,7 +20,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from .model import MIRROR, inputs, predict
+from .model import MIRROR, N_EXTRA, inputs, predict, uses_intent
 from .windows import HORIZONS, N_PAST
 
 LEVEL = 0.95
@@ -35,10 +35,11 @@ def errors(prediction, windows):
 
 
 class MarginNet(nn.Module):
-    def __init__(self, hidden=128):
+    def __init__(self, hidden=128, intent=False):
         super().__init__()
+        self.intent = intent
         self.net = nn.Sequential(
-            nn.Linear(N_PAST * 6 + 2, hidden),
+            nn.Linear(N_PAST * 6 + N_EXTRA[intent], hidden),
             nn.SiLU(),
             nn.Linear(hidden, hidden),
             nn.SiLU(),
@@ -67,10 +68,10 @@ class Margins:
 def fit_margins(model, train_set, validation_set, calibration_set, seed=0, epochs=60, patience=8, level=LEVEL):
     """Train the margins of an existing predictor and calibrate them."""
     torch.manual_seed(seed)
-    net = MarginNet()
-    x, extra = inputs(train_set)
+    net = MarginNet(intent=uses_intent(model))
+    x, extra = inputs(train_set, net.intent)
     y = torch.tensor(errors(predict(model, train_set), train_set), dtype=torch.float32) / SIZE
-    vx, vextra = inputs(validation_set)
+    vx, vextra = inputs(validation_set, net.intent)
     vy = torch.tensor(errors(predict(model, validation_set), validation_set), dtype=torch.float32) / SIZE
     optimizer = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-4)
     best, best_weights, waited = float("inf"), None, 0
@@ -123,4 +124,4 @@ def conformal_quantile(ratio, level=LEVEL):
 def _raw(net, windows):
     net.eval()
     with torch.no_grad():
-        return (net(*inputs(windows)) * SIZE).numpy().astype(float)
+        return (net(*inputs(windows, uses_intent(net))) * SIZE).numpy().astype(float)

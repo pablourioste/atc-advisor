@@ -11,6 +11,7 @@ from atc_advisor.prediction.windows import (
     constant_turn,
     constant_velocity,
     cut,
+    physics,
     split,
     to_latlon,
     tune_physics,
@@ -133,3 +134,51 @@ def test_calibration_corrects_an_optimistic_network():
     scale = conformal_quantile(ratio)
     fresh = np.random.default_rng(1).exponential(3.0, 20000)
     assert (fresh <= scale[0, 0]).mean() == pytest.approx(0.95, abs=0.01)
+
+
+def climbing(selected, climb=8.0):
+    """A climb from 10000 m, with a selected altitude."""
+    t = track(climb=climb)
+    return cut([np.column_stack([t, np.full(len(t), selected)])], ["A"])
+
+
+def test_the_climb_stops_at_the_selected_altitude():
+    w = climbing(11000.0)
+    z = physics(w)[:, :, 2] + w.altitude[:, None]
+    below = w.altitude < 11000
+    assert below.any() and z[below].max() == pytest.approx(11000)
+    assert np.array_equal(physics(w)[:, :, :2], constant_velocity(w)[:, :, :2])
+    far = climbing(20000.0)  # it does not arrive in 5 min: the climb goes on as it is
+    assert np.array_equal(physics(far), constant_velocity(far))
+    # Selected in the other direction, or not known: only the present climb counts.
+    for other in (climbing(5000.0), climbing(np.nan), cut([track(climb=8.0)], ["A"])):
+        assert np.array_equal(physics(other), constant_velocity(other))
+
+
+def test_the_network_starts_from_the_selected_altitude():
+    w = climbing(11000.0)
+    assert predict(Corrector(intent=True), w) == pytest.approx(physics(w))
+    assert predict(Corrector(), w) == pytest.approx(constant_velocity(w))
+
+
+def test_the_network_learns_a_climb_that_has_not_started():
+    """Level aircraft: the ones that selected another level start to climb after 100 s."""
+    tracks, names = [], []
+    for n in range(60):
+        t = track(rows=60, heading=n / 10)
+        up = 600.0 * (n % 2)
+        t[:, 3] += np.clip((t[:, 0] - 300) * 8, 0, up)
+        t[:, 6] = np.where((t[:, 0] > 300) & (t[:, 3] < 10000 + up), 8.0, 0.0)
+        selected = np.where(t[:, 0] >= 200, 10000 + up, 10000.0)
+        tracks.append(np.column_stack([t, selected]))
+        names.append(f"A{n}")
+    w = cut(tracks, names, every=1)
+    w = w.pick(np.isclose(w.now[:, 0], 210) | np.isclose(w.now[:, 0], 150))
+    learn, check, test = split(w, shares=(0.6, 0.2))
+    missed = {}
+    for intent in (False, True):
+        model, _ = train(learn, check, epochs=200, patience=200, intent=intent)
+        up = test.future[:, -1, 2] > 300
+        late = test.now[:, 0] == 210
+        missed[intent] = np.abs(predict(model, test) - test.future)[late & up, -1, 2].mean()
+    assert missed[True] < 0.3 * missed[False]

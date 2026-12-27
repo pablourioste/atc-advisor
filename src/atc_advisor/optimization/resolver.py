@@ -9,6 +9,8 @@
    every pair compatible. Plans are explored in order of cost, so the first one found is the
    global optimum OF THE CATALOGUE. There are no local minima, unlike IPOPT.
    If no plan is safe, `least_bad` has the one that keeps the aircraft as far apart as possible.
+   A plan that takes somebody into a wake costs more, and says so. It is not forbidden: the
+   rules do not ask for more separation en route (see `wake.py`).
 4. Independent check. Each plan is flown again with a finer step, and `conflict.py` decides.
 
 All the numbers in `Settings` are assumed, to be discussed with a controller.
@@ -27,6 +29,7 @@ from ..engine import Clearance, heading_change
 from ..rules import EN_ROUTE, Minima
 from ..separation import MAX_RELATIVE_ACCELERATION, VERTICAL_TOLERANCE, conflicts_along
 from ..units import FT, KT, NM
+from ..wake import describe, find_encounter
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,7 @@ class Settings:
     per_aircraft: float = 60.0  # one more instruction: work for the controller and the pilot
     per_1000_ft: float = 30.0
     wrong_level: float = 30.0  # level reserved for the opposite direction (ICAO Annex 2, RVSM)
+    wake: float = 120.0  # crossing a wake as strong as an A320 5 NM ahead; a stronger one costs more
     # Search
     suggestions: int = 3
     max_plans: int = 200_000
@@ -71,6 +75,7 @@ class Plan:
     closest: float  # smallest horizontal distance with less than 1000 ft, or inf [m]
     reason: str = ""
     needs_quick_pilots: bool = False  # True if a pilot who reacts late could lose separation
+    wakes: tuple = ()  # the `wake.Encounter`s of the aircraft that it moves
 
 
 @dataclass(frozen=True)
@@ -79,6 +84,7 @@ class Advice:
     plans: list = field(default_factory=list)  # the cheapest first
     message: str = ""
     least_bad: Plan | None = None  # NOT SAFE. Only when there are no plans and it helps clearly
+    wakes: list = field(default_factory=list)  # the wakes that will be met if nobody acts
 
 
 @dataclass
@@ -112,8 +118,10 @@ def advise(airspace, settings=Settings(), orders=None, refused=frozenset()):
     options = {i: [_option(flights[i], None, None, s, orders.get(i, ()))] for i in ids}
     soon = round(s.look_ahead / s.dt) + 1
     pairs = list(combinations(ids, 2))
+    ahead = [e for a, b in pairs for e in _wakes(flights, a, options[a][0], b, options[b][0], s)]
+    ahead = sorted((e for e in ahead if e.start < s.look_ahead), key=lambda e: e.start)
     if all(_compatible(options[a][0], options[b][0], 0.0, s, soon) for a, b in pairs):
-        return Advice([], message="No conflict expected.")
+        return Advice([], message="No conflict expected.", wakes=ahead)
 
     conflicts = conflicts_along(ids, np.array([options[i][0].path for i in ids]), s.dt, s.minima)
     in_time = [c for c in conflicts if c.start < s.look_ahead]
@@ -130,26 +138,30 @@ def advise(airspace, settings=Settings(), orders=None, refused=frozenset()):
             if option and all(_compatible(option, options[j][0], s.buffer, s) for j in fixed):
                 options[i].append(option)
 
+    def wakes(i, a, j, b):  # of two chosen options, if one of them is an order
+        x, y = options[i][a], options[j][b]
+        return _wakes(flights, i, x, j, y, s) if x.manoeuvre or y.manoeuvre else ()
+
     def solve(options, s):
-        known, others = {}, [options[j][0] for j in fixed]  # known: flights already flown by the check
+        known, others = {}, {j: options[j][0] for j in fixed}  # known: flights already flown by the check
         verify = partial(_verified, airspace, s=s, known=known, orders=orders)
-        plans, complete = _search(movable, options, others, s, verify)
+        plans, complete = _search(movable, options, others, s, verify, wakes)
         return [replace(p, reason=_explain(p, in_time)) for p in plans], complete
 
     plans, complete = solve(options, s)
     if plans:
-        return Advice(in_time, plans, f"{len(plans)} safe option(s).")
+        return Advice(in_time, plans, f"{len(plans)} safe option(s).", wakes=ahead)
     if s.late_reaction > s.reaction:  # the last resort: the same manoeuvres, only with quick pilots
         quick = {i: [replace(o, late=None) for o in found] for i, found in options.items()}
         plans, _ = solve(quick, replace(s, late_reaction=s.reaction))
         plans = [replace(p, needs_quick_pilots=True, reason=p.reason + QUICK) for p in plans]
         if plans:
-            return Advice(in_time, plans, f"{len(plans)} option(s), only if the pilots react quickly.")
+            return Advice(in_time, plans, f"{len(plans)} option(s), only if the pilots react quickly.", wakes=ahead)
     if complete:
         message = "NO SAFE MANOEUVRE FOUND in the catalogue. The controller must act."
     else:
         message = "SEARCH LIMIT REACHED without a safe plan. The controller must act."
-    return Advice(in_time, [], message, _least_bad(options, s, in_time) if in_time else None)
+    return Advice(in_time, [], message, _least_bad(options, s, in_time) if in_time else None, ahead)
 
 
 QUICK = " WARNING: separation could be lost if a pilot reacts late."
@@ -359,11 +371,22 @@ def _always_compatible(a, b, s):
     )
 
 
+def _wakes(flights, i, a, j, b, s):
+    """The wakes that one of the two finds behind the other, with the expected weights and times."""
+    both = (find_encounter(flights[i], flights[j], a.path, b.path, s.dt), find_encounter(flights[j], flights[i], b.path, a.path, s.dt))
+    return [e for e in both if e]
+
+
 # --- 3. Search ---
 
 
-def _search(ids, options, others, s, verify):
-    """Explore plans from the cheapest. Return (plans, True if the search was exhaustive)."""
+def _search(ids, options, others, s, verify, wakes):
+    """Explore plans from the cheapest. Return (plans, True if the search was exhaustive).
+
+    The cost of the wakes is slow to calculate, so a plan enters the queue without it. When its turn
+    comes it is added, and the plan goes back to the queue. It never lowers the cost, so the first
+    complete plan that comes out with its full cost is still the cheapest.
+    """
     @cache
     def compatible(i, a, j, b):
         return _compatible(options[i][a], options[j][b], s.buffer, s)
@@ -371,19 +394,31 @@ def _search(ids, options, others, s, verify):
     # Slow pilots are only checked when a plan is the next candidate: flying them takes time.
     @cache
     def alone_ok(i, a):
-        return all(_always_compatible(options[i][a], other, s) for other in others)
+        return all(_always_compatible(options[i][a], other, s) for other in others.values())
 
     @cache
     def late_ok(i, a, j, b):
         return _always_compatible(options[i][a], options[j][b], s)
 
+    @cache
+    def met(i, a, j, b):
+        return tuple(wakes(i, a, j, b))
+
+    def wakes_of_last(chosen):
+        i, a = ids[len(chosen) - 1], chosen[-1]
+        found = [met(ids[k], c, i, a) for k, c in enumerate(chosen[:-1])] + [met(i, a, j, 0) for j in others]
+        return [e for encounters in found for e in encounters]
+
     plans, signatures, order = [], [], count()
-    queue = [(0.0, next(order), ())]  # cost, tie-break, option index of the first aircraft
+    queue = [(0.0, next(order), (), True)]  # cost, tie-break, option index of the first aircraft, wakes counted
     for _ in range(s.max_plans):
         if not queue:
             return plans, True
-        cost, _, chosen = heapq.heappop(queue)
+        cost, _, chosen, counted = heapq.heappop(queue)
         n = len(chosen)
+        if not counted and s.wake and (extra := s.wake * sum(e.strength for e in wakes_of_last(chosen))):
+            heapq.heappush(queue, (cost + extra, next(order), chosen, True))
+            continue
         if n and not alone_ok(ids[n - 1], chosen[-1]):
             continue
         if not all(late_ok(ids[k], c, ids[n - 1], chosen[-1]) for k, c in enumerate(chosen[:-1])):
@@ -391,7 +426,7 @@ def _search(ids, options, others, s, verify):
         if n < len(ids):
             for index, option in enumerate(options[ids[n]]):
                 if all(compatible(ids[k], c, ids[n], index) for k, c in enumerate(chosen)):
-                    heapq.heappush(queue, (cost + option.cost, next(order), (*chosen, index)))
+                    heapq.heappush(queue, (cost + option.cost, next(order), (*chosen, index), False))
             continue
         picked = {i: options[i][c] for i, c in zip(ids, chosen)}
         moved = {i: o for i, o in picked.items() if o.manoeuvre}
@@ -404,7 +439,8 @@ def _search(ids, options, others, s, verify):
         if closest is None:
             continue
         signatures.append(signature)
-        plans.append(Plan(manoeuvres, cost, sum(o.delay for o in moved.values()), closest))
+        plans.append(Plan(manoeuvres, cost, sum(o.delay for o in moved.values()), closest,
+                          wakes=tuple(e for n in range(len(chosen)) for e in wakes_of_last(chosen[: n + 1]))))
         if len(plans) == s.suggestions:
             return plans, True
     return plans, False
@@ -519,4 +555,5 @@ def _explain(plan, conflicts):
         result = "at least 1000 ft between all aircraft at every moment"
     else:
         result = f"at least {plan.closest / NM:.1f} NM between aircraft at the same level"
-    return f"{problem}. {orders}. Result: {result}, no new conflicts. Cost: {plan.delay:.0f} s of schedule change."
+    caution = " CAUTION, wake turbulence: " + "; ".join(map(describe, plan.wakes)) + "." if plan.wakes else ""
+    return f"{problem}. {orders}. Result: {result}, no new conflicts. Cost: {plan.delay:.0f} s of schedule change.{caution}"

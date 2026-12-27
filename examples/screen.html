@@ -68,7 +68,7 @@ const $ = id => document.getElementById(id), css = n => getComputedStyle(documen
 const C = Object.fromEntries(["bg","line","ink","soft","plane","red","yellow","green"].map(n => [n, css("--" + n)]));
 const CITIES = [["Barcelona",41.39,2.17],["Madrid",40.42,-3.70],["Lisboa",38.72,-9.14],["Valencia",39.47,-0.38],["Sevilla",37.39,-5.98],
   ["Bilbao",43.26,-2.93],["Palma",39.57,2.65],["Oporto",41.15,-8.61],["Toulouse",43.60,1.44],["Marsella",43.30,5.37],["Málaga",36.72,-4.42],["A Coruña",43.37,-8.40]];
-let real = false, sim = null, extra = {paths:{}, conflicts:[], offers:[]}, known = -1, moment = null, chosen = 0, picked = null;
+let real = false, sim = null, extra = {paths:{}, conflicts:[], offers:[], wakes:[]}, known = -1, moment = null, chosen = 0, picked = null;
 let realPlaying = false, realAt = 0, busy = false, view = null, hover = null, failure = "";
 
 // --- Map ---
@@ -113,8 +113,8 @@ function draw() {
     const s = big ? 8 : 5; if (!labels) { g.save(); g.translate(x, y); g.rotate(a.heading); g.beginPath(); g.moveTo(0, -s); g.lineTo(s * .65, s * .8); g.lineTo(0, s * .4); g.lineTo(-s * .65, s * .8); g.closePath(); g.fillStyle = color; g.fill(); g.restore(); }
     if (labels && (!real || a.id === hover || labelled.has(a.id) || level === "red" || (view.k > 6 && !real) || view.k > 9)) {
       const arrow = a.trend > 0 ? "↑" : a.trend < 0 ? "↓" : "", fl = String(Math.round(a.level)).padStart(3, "0");
-      const goal = !real && arrow ? String(Math.round(a.goal)).padStart(3, "0") : "";
-      const lines = [`${a.id} ${a.type}${a.busy ? " ⟳" : ""}`, `FL${fl}${arrow}${goal} ${Math.round(a.speed)} kt`];
+      const goal = arrow && a.goal != null ? String(Math.round(a.goal)).padStart(3, "0") : "";
+      const lines = [`${a.id} ${a.type}${a.busy ? " ⟳" : ""}`, `FL${fl}${arrow}${goal} · ${Math.round(a.speed)} kt`];
       const wide = Math.max(...lines.map(t => g.measureText(t).width)); g.fillStyle = "rgba(18,24,29,.8)"; g.fillRect(x + 11, y - 25, wide + 6, 32);
       g.fillStyle = C.ink; g.fillText(lines[0], x + 14, y - 12); g.fillStyle = C.soft; g.fillText(lines[1], x + 14, y + 3);
     }
@@ -159,10 +159,13 @@ function showSim() {
     extra.offers.forEach((o, n) => { html += `<div class="card pick ${n === chosen ? "on" : ""}" data-pick="${n}">` + (o.safe ? "" : '<div class="bad"><b>NO ES SEGURA: es la menos mala</b></div>') +
       o.orders.map(m => `<div><b>${clean(m.id)}</b>: ${clean(m.text)}<br><span class="soft">«${clean(m.radio)}»</span></div>`).join("") +
       `<div>Quedan a ${o.closest === null ? "1000 ft o más en altura" : o.closest.toFixed(1) + " NM como mínimo"} · cambia el horario ${Math.round(o.delay)} s · coste ${Math.round(o.cost)}</div>` +
+      o.wakes.map(e => `<div class="warn">▲ Estela: ${clean(e.to)} pasaría por la de ${clean(e.by)}</div>`).join("") +
       (o.quick ? '<div class="warn">▲ Solo vale si el piloto reacciona rápido</div>' : "") +
       `<div class="row"><button class="yes" data-do="accept" data-n="${n}">Aceptar</button><button data-do="reject" data-n="${n}">Rechazar</button></div></div>`; });
     html += '<button data-do="ignore">Seguir sin hacer nada</button>';
   }
+  const wakes = extra.wakes.filter(e => e.at > s.time - 5);
+  if (wakes.length) html += "<h2>Estela turbulenta</h2>" + wakes.map(e => `<div class="card yellow"><span class="tag">▲ ${clean(e.to)} detrás de ${clean(e.by)}</span><br>pasaría por su estela en ${clock(e.at - s.time)}. Es legal, pero conviene avisar al piloto.</div>`).join("");
   lastList = put("list", html, lastList);
   lastLog = put("log", s.log.slice().reverse().map(e => `<div>${clock(e.time)} · ${clean(e.text)}</div>`).join("") || "Nada todavía.", lastLog);
 }
@@ -200,7 +203,7 @@ async function pollSim() {
   if (!real) try {
     const mine = generation, s = await ask("/simulation?version=" + known);
     if (mine === generation) { failure = "";
-      if (s.version !== known) { extra = {paths:s.paths, conflicts:s.conflicts, offers:s.offers}; known = s.version; chosen = 0; }
+      if (s.version !== known) { extra = {paths:s.paths, conflicts:s.conflicts, offers:s.offers, wakes:s.wakes}; known = s.version; chosen = 0; }
       const fresh = !sim; sim = s; $("auto").checked = s.auto; if (fresh) view = null; show(); }
   } catch (e) { failure = e.message === "Failed to fetch" ? "el programa está cerrado" : e.message; show(); }
   setTimeout(pollSim, 120);
@@ -222,7 +225,7 @@ async function restart() {
   const auto = $("auto").checked;  // the next answer of the server would clear it
   generation++; await tell({do:"start", name:$("scenario").value, seed:+$("seed").value || 0});
   await tell({do:"speed", value:+$("speed").value}); if (auto) await tell({do:"auto", value:true});
-  generation++; known = -1; sim = null; extra = {paths:{}, conflicts:[], offers:[]};
+  generation++; known = -1; sim = null; extra = {paths:{}, conflicts:[], offers:[], wakes:[]};
 }
 function mode(toReal) {
   real = toReal; view = null; picked = hover = null; failure = ""; lastList = lastStatus = "";

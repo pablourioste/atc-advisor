@@ -7,7 +7,10 @@ recorded path every 10 s. Real losses of 5 NM are very rare, so 10 NM is also te
 earlier by the same place. 95 and 99 are the sizes of the margins: smaller ones give fewer false
 alerts and miss more real ones.
 
-Run from the project folder:  python examples/alerts_report.py [minutes between instants] [processes]
+Run from the project folder:
+    python examples/alerts_report.py [minutes between instants] [processes]
+    python examples/alerts_report.py <minutes> <processes> <test> <train> ...    choose the files, inside
+        data/ (* is allowed), and compare with a network that knows the altitude selected by the pilot
 """
 
 import math
@@ -23,7 +26,7 @@ from atc_advisor.conflict import time_to_conflict
 from atc_advisor.prediction.model import predict
 from atc_advisor.prediction.predictor import fit_predictor
 from atc_advisor.prediction.routes import RouteMemory
-from atc_advisor.prediction.windows import STEP, constant_velocity, cut
+from atc_advisor.prediction.windows import HORIZONS, STEP, constant_velocity, cut
 from atc_advisor.rules import Minima
 from atc_advisor.units import FT, NM
 
@@ -89,6 +92,40 @@ def one_instant(task):
 LIMITS = (5, 10)
 
 
+def compare_intent(every, processes, test, *train):
+    files = [f for pattern in train for f in sorted((ROOT / "data").glob(pattern))]
+    old_tracks, old_names = load(files)
+    tracks, names = load([ROOT / "data" / test])
+    # Nobody that the networks have seen, but everybody that passed earlier.
+    memory, windows = RouteMemory(tracks, names), cut(old_tracks, old_names, every=9)
+    learned = RouteMemory(old_tracks, old_names)
+    methods = {
+        f"{name} {level * 100:.0f}": fit_predictor(windows, learned, level, intent=intent).remember(memory)
+        for name, intent in (("last minute", False), ("+ selected", True))
+        for level in (0.95, 0.99)
+    }
+    now = cut(tracks, names, every=1)
+    times = np.unique(now.now[:, 0])
+    times = times[(times % (60 * every) == 0) & (times >= times[0] + 600)]
+    tasks, aircraft = [], 0
+    for time in times:
+        here = now.pick(now.now[:, 0] == time)
+        guesses = {"physics": (constant_velocity(here), np.zeros((len(here), len(HORIZONS), 2)))}
+        tasks.append((here, guesses | {m: p(here) for m, p in methods.items()}, *positions(tracks, names, time, set(here.group))))
+        aircraft += len(here)
+    print(f"Test on {test}: {len(times)} instants, {aircraft / len(times):.0f} aircraft in each one", flush=True)
+    report(count_all(tasks, processes), ("physics", *methods), aircraft)
+
+
+def count_all(tasks, processes):
+    total = {}
+    with ProcessPoolExecutor(processes) as pool:
+        for count in pool.map(one_instant, tasks):
+            for key, n in count.items():
+                total[key] = total.get(key, 0) + n
+    return total
+
+
 def main(every=5, processes=12):
     files = sorted((ROOT / "data" / "opensky").glob("states_*.csv.gz"))
     if len(files) > 1:  # train with the older recordings, test with the newest
@@ -122,24 +159,26 @@ def main(every=5, processes=12):
         }
         tasks.append((now, guesses, *positions(tracks, names, time, set(now.group))))
         aircraft.append(len(now))
-    total = {}
-    with ProcessPoolExecutor(processes) as pool:
-        for count in pool.map(one_instant, tasks):
-            for key, n in count.items():
-                total[key] = total.get(key, 0) + n
-
     print(f"Test on {files[-1].name}: {len(times)} instants, {np.mean(aircraft):.0f} aircraft in each one")
+    methods = ("physics", "network 95", "network 99", "whole 95", "whole 99")
+    report(count_all(tasks, processes), methods, sum(aircraft))
+
+
+def report(total, methods, aircraft):
     for limit in LIMITS:
         print(f"\nDanger = {limit} NM. Found of the real ones, by the time that was left")
-        for method in ("physics", "network 95", "network 99", "whole 95", "whole 99"):
-            line = f"  {method:11s}"
+        for method in methods:
+            line = f"  {method:14s}"
             for key in KEYS:
                 real, red, yellow = (total.get((limit, method, key, w), 0) for w in ("real", RED, YELLOW))
                 if real:
                     line += f" | {key}: {real} real, red {red / real:4.0%}, red+yellow {(red + yellow) / real:4.0%}"
-            false = [1000 * total.get((limit, method, "false", w), 0) / sum(aircraft) for w in (RED, YELLOW)]
+            false = [1000 * total.get((limit, method, "false", w), 0) / aircraft for w in (RED, YELLOW)]
             print(line + f" | false per 1000 aircraft: red {false[0]:.1f}, yellow {false[1]:.1f}")
 
 
 if __name__ == "__main__":
-    main(*map(int, sys.argv[1:]))
+    if len(sys.argv) > 3:
+        compare_intent(int(sys.argv[1]), int(sys.argv[2]), *sys.argv[3:])
+    else:
+        main(*map(int, sys.argv[1:]))

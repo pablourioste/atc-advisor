@@ -53,6 +53,7 @@ class AircraftType:
         climbs, _ = _with_synonym(WRAP, code)
         fuel, _ = _with_synonym(FuelFlow, code)
         self.area = data["wing"]["area"]
+        self.span = data["wing"]["span"]
         self.min_mass, self.max_mass = data["oew"], data["mtow"]
         self.ceiling = data["ceiling"]
         self.max_mach, self.max_cas = data["mmo"], data["vmo"] * KT

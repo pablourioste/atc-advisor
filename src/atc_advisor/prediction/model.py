@@ -2,6 +2,9 @@
 
     prediction = constant velocity + correction(last 60 s)
 
+With `intent=True` it also knows the altitude that the pilot has selected, when the aircraft
+sends it, and the physics stops the climb at that altitude.
+
 The last layer starts at zero, so before training the model IS the physics, and training can only
 move it away when the data asks for it. Left and right are mirror images, and the network is
 built so that it always respects that: it is evaluated on the flight and on its reflection.
@@ -11,20 +14,22 @@ import numpy as np
 import torch
 from torch import nn
 
-from .windows import HORIZONS, N_PAST, constant_velocity
+from .windows import HORIZONS, N_PAST, constant_velocity, physics
 
 # Typical sizes, to give the network numbers close to 1.
 FEATURE_SCALE = torch.tensor([5000.0, 500.0, 300.0, 10.0, 0.2, 5.0])
 MIRROR = torch.tensor([1.0, -1.0, 1.0, 1.0, -1.0, 1.0])  # y and track change sign
 MIRROR_OUT = torch.tensor([1.0, -1.0, 1.0])
+N_EXTRA = {False: 2, True: 5}  # speed, altitude; selected altitude: known or not, difference (fine and coarse)
 TARGET_SCALE = torch.tensor([1000.0, 1000.0, 300.0])
 
 
 class Corrector(nn.Module):
-    def __init__(self, hidden=128):
+    def __init__(self, hidden=128, intent=False):
         super().__init__()
+        self.intent = intent
         self.net = nn.Sequential(
-            nn.Linear(N_PAST * 6 + 2, hidden),
+            nn.Linear(N_PAST * 6 + N_EXTRA[intent], hidden),
             nn.SiLU(),
             nn.Linear(hidden, hidden),
             nn.SiLU(),
@@ -45,7 +50,11 @@ class Corrector(nn.Module):
         return out.reshape(len(past), len(HORIZONS), 3) * time
 
 
-def inputs(windows):
+def uses_intent(net):
+    return getattr(net, "intent", False)  # networks saved before this existed do not have it
+
+
+def inputs(windows, intent=False):
     """Scaled inputs. Positions are given as the difference with constant velocity backwards."""
     past = windows.past.copy()
     speed = past[:, -1, 3]
@@ -54,34 +63,43 @@ def inputs(windows):
     past[:, :, 3] -= speed[:, None]
     past = torch.tensor(past, dtype=torch.float32) / FEATURE_SCALE
     extra = np.column_stack([(speed - 230) / 30, (windows.altitude - 10500) / 1500])
+    if intent:
+        left = np.full(len(windows), np.nan) if windows.intent is None else windows.intent
+        known, left = ~np.isnan(left), np.nan_to_num(left)
+        extra = np.column_stack([extra, known, np.clip(left, -600, 600) / 300, np.clip(left, -4000, 4000) / 2000])
     return past, torch.tensor(extra, dtype=torch.float32)
 
 
-def targets(windows):
-    return torch.tensor(windows.future - constant_velocity(windows), dtype=torch.float32) / TARGET_SCALE
+def start_from(windows, intent):
+    """The physics that the network corrects."""
+    return physics(windows) if intent else constant_velocity(windows)
+
+
+def targets(windows, intent=False):
+    return torch.tensor(windows.future - start_from(windows, intent), dtype=torch.float32) / TARGET_SCALE
 
 
 def predict(model, windows):
     """Return positions (examples, horizons, 3), like the baselines."""
     model.eval()
     with torch.no_grad():
-        correction = model(*inputs(windows)) * TARGET_SCALE
-    return constant_velocity(windows) + correction.numpy().astype(float)
+        correction = model(*inputs(windows, uses_intent(model))) * TARGET_SCALE
+    return start_from(windows, uses_intent(model)) + correction.numpy().astype(float)
 
 
-def train(train_set, validation_set, seed=0, epochs=60, patience=8, start=None, rate=1e-3):
+def train(train_set, validation_set, seed=0, epochs=60, patience=8, start=None, rate=1e-3, intent=False):
     """Train with early stopping: keep the weights that are best on the validation flights."""
     torch.manual_seed(seed)
-    model = Corrector()
+    model = Corrector(intent=intent)
     if start is not None:
         model.load_state_dict(start.state_dict())
     # Huber: small errors count as squares, large ones linearly. A few surprises (a new order
     # from the controller, that nobody can predict) must not dominate the training.
     loss_function = nn.HuberLoss(delta=0.5)
     optimizer = torch.optim.AdamW(model.parameters(), lr=rate, weight_decay=1e-4)
-    x, extra = inputs(train_set)
-    y = targets(train_set)
-    vx, vextra, vy = *inputs(validation_set), targets(validation_set)
+    x, extra = inputs(train_set, intent)
+    y = targets(train_set, intent)
+    vx, vextra, vy = *inputs(validation_set, intent), targets(validation_set, intent)
     best, best_weights, waited, history = float("inf"), None, 0, []
     for _ in range(epochs):
         model.train()

@@ -49,7 +49,10 @@ def resample(g):
     grid = np.arange(math.ceil(t[0] / STEP) * STEP, t[-1] + 0.1, STEP)  # the same clock for all
     angle = np.unwrap(np.radians(g["track"].to_numpy()))
     values = [np.interp(grid, t, v) for v in (lat, lon, g["alt"], g["speed"], angle, g["vz"])]
-    track = np.column_stack([grid, *values])
+    # The altitude that the pilot has selected jumps: take the last value sent, never the next.
+    last = np.searchsorted(t, grid, side="right") - 1
+    chosen = g["sel_alt"].to_numpy(float)[last] if "sel_alt" in g else np.full(len(grid), np.nan)
+    track = np.column_stack([grid, *values, chosen])
     # Impossible jumps are errors of the data: compare the distance flown with the speed.
     moved = distance(track[:-1], track[1:])
     if np.abs(moved / STEP - track[:-1, 4]).max() > 60 or not 120 < track[:, 4].min() < 350:

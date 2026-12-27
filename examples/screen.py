@@ -137,6 +137,7 @@ class Player:
                     {"a": c.a, "b": c.b, "at": sim.next_look - 30 + c.start, "distance": c.distance / NM}
                     for c in (advice.conflicts if advice and sim.waiting else [])
                 ]
+                result["wakes"] = [wake(e, sim.next_look - 30) for e in (advice.wakes if advice else [])]
                 result["offers"] = [offer(p, paths, bool(advice.plans)) for p, paths in self.offers]
             return result
 
@@ -166,8 +167,13 @@ def line(path):
     return [[round(x / NM, 2), round(y / NM, 2)] for x, y in path[::5, :2]]
 
 
+def wake(e, now):
+    return {"by": e.generator, "to": e.follower, "at": now + e.start, "age": e.age, "strength": e.strength}
+
+
 def offer(plan, paths, safe):
     return {
+        "wakes": [wake(e, 0) for e in plan.wakes],
         "orders": [{"id": i, "text": spanish(m), "radio": m.text} for i, m in plan.manoeuvres.items()],
         "delay": plan.delay, "cost": plan.cost, "safe": safe, "quick": plan.needs_quick_pilots, "reason": plan.reason,
         "closest": None if math.isinf(plan.closest) else plan.closest / NM,
@@ -264,7 +270,7 @@ class Recording:
             "aircraft": [
                 {
                     "id": str(a["id"]), "type": a["type"], "lat": degrees([a["row"][1]])[0], "lon": degrees([a["row"][2]])[0],
-                    "level": a["row"][3] / FT / 100, "speed": a["row"][4] / KT, "track": a["row"][5],
+                    "level": a["row"][3] / FT / 100, "goal": goal(a["row"]), "speed": a["row"][4] / KT, "track": a["row"][5],
                     "climb": a["row"][6] / FT * 60, "path": None if a["path"] is None else [degrees(p) for p in a["path"]],
                 }
                 for a in aircraft
@@ -278,6 +284,11 @@ class Recording:
                 for label, found in alerts.items()
             },
         }  # fmt: skip
+
+
+def goal(row):
+    """The level selected by the pilot, or None if it is not known."""
+    return row[7] / FT / 100 if len(row) > 7 and math.isfinite(row[7]) else None
 
 
 # --- Server ---

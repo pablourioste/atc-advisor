@@ -42,6 +42,11 @@ Checked on 2026-12-19. "Not opened" means that the link came from a search resul
 - [EASA AI Concept Paper Issue 2](https://www.easa.europa.eu/en/document-library/general-publications/easa-artificial-intelligence-concept-paper-issue-2)
 - [AVweb on the FAA SMART expansion](https://avweb.com/aviation-news/faa-expands-ai-assisted-traffic-management/) and [on lawmakers' questions](https://avweb.com/aviation-news/lawmakers-question-faa-nationwide-ai-use/)
 
+## Wake turbulence in cruise
+
+- [EASA SIB 2017-10R1](https://ad.easa.europa.eu/ad/2017-10R1), 2 September 2021. Read. A wake typically lasts 2-3 min and sinks at about 400 ft/min; it can be met up to 25 NM behind, the most significant ones within 15 NM. PANS-ATM has no specific horizontal wake minima en route. The lower the crossing angle, the higher the effect.
+- [Sensitivity Analysis of Maximum Circulation of Wake Vortex Encountered by En-Route Aircraft](https://mdpi.com/2226-4310/8/7/194), Aerospace 2021, 8(7), 194. Sections 1 and 2 read. The equations of `wake.py`, and the A380 used to test them. It warns that no decay model has been validated in cruise.
+
 ## Optional: speech
 
 [atco2-corpus](https://github.com/idiap/atco2-corpus) and [WhisperATC](https://github.com/jlvdoorn/WhisperATC) cover radio transcription. They come from the project's initial notes and were not checked.
