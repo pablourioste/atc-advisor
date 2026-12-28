@@ -41,8 +41,10 @@ class Problem:
     centre: tuple  # latitude and longitude of (0, 0) [rad]
 
 
-def problem_of(alert, alerts, windows, prediction, types=None, winds=None):
-    """`types` is {id: ICAO code} and `winds` {id: (east, north)}, for the ones that are known."""
+def problem_of(alert, alerts, windows, prediction, types=None, winds=None, margins=None):
+    """With the `margins` of the network (95 %), the resolver looks for a plan that survives its errors.
+
+    `types` is {id: ICAO code} and `winds` {id: (east, north)}, for the ones that are known."""
     movers = {alert.a, alert.b}
     while True:  # everybody linked by red alerts is one problem
         more = {i for x in alerts if x.level == RED and {x.a, x.b} & movers for i in (x.a, x.b)}
@@ -65,7 +67,8 @@ def problem_of(alert, alerts, windows, prediction, types=None, winds=None):
         name = windows.group[n]
         goal = None if windows.intent is None else windows.altitude[n] + windows.intent[n]
         points = np.column_stack([x[n], y[n], height[n]])
-        flight, known = from_prediction(str(name), (types or {}).get(name, ""), (0, *HORIZONS), points, goal, (winds or {}).get(name))
+        doubt = None if margins is None else np.vstack([[0.0, 0.0], margins[n]])
+        flight, known = from_prediction(str(name), (types or {}).get(name, ""), (0, *HORIZONS), points, goal, (winds or {}).get(name), doubt)
         flights.append(flight)
         if not known:
             guessed.append(str(name))

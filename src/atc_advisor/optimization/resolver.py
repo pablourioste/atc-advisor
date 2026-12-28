@@ -24,6 +24,7 @@ from itertools import combinations, count, product
 
 import numpy as np
 
+from .. import native
 from ..atmosphere import G
 from ..engine import Clearance, heading_change
 from ..rules import EN_ROUTE, Minima
@@ -56,6 +57,10 @@ class Settings:
     # Search
     suggestions: int = 3
     max_plans: int = 200_000
+    # Only for flights with a `doubt`, the margins of their prediction: it looks for a plan that holds with all of
+    # it and, if there is none, with these smaller parts.
+    doubts: tuple = (1.0, 0.75, 0.5, 0.25, 0.0)
+    doubt: float = 0.0  # the part in use
     worth_it: float = 0.1  # an unsafe plan must recover this part of the minima to be proposed
 
 
@@ -76,6 +81,7 @@ class Plan:
     reason: str = ""
     needs_quick_pilots: bool = False  # True if a pilot who reacts late could lose separation
     wakes: tuple = ()  # the `wake.Encounter`s of the aircraft that it moves
+    holds: float | None = None  # part of the margins of the predictions that it can take, if they have margins
 
 
 @dataclass(frozen=True)
@@ -96,6 +102,7 @@ class _Option:
     high: np.ndarray
     cost: float = 0.0
     delay: float = 0.0
+    doubt: np.ndarray | None = None  # (times, 2): margin of the prediction, horizontal and vertical
     late: object = None  # the same manoeuvre started late, or a function that flies it if needed
 
     def starts(self):
@@ -151,6 +158,12 @@ def advise(airspace, settings=Settings(), orders=None, refused=frozenset(), move
         plans, complete = _search(movable, options, others, s, verify, wakes)
         return [replace(p, reason=_explain(p, in_time)) for p in plans], complete
 
+    if any(o[0].doubt is not None for o in options.values()):
+        for part in s.doubts[:-1]:
+            plans, _ = solve(options, replace(s, doubt=part))
+            if plans:
+                plans = [replace(p, holds=part) for p in plans]
+                return Advice(in_time, plans, f"{len(plans)} safe option(s).", wakes=ahead)
     plans, complete = solve(options, s)
     if plans:
         return Advice(in_time, plans, f"{len(plans)} safe option(s).", wakes=ahead)
@@ -251,6 +264,9 @@ class Follower:
 def fly(flight, manoeuvre, rejoin, duration, dt, reaction, orders=()):
     """Fly a manoeuvre, after the `orders` already given. Return positions, shape (times, 3)."""
     new = (Order(reaction, manoeuvre, rejoin),) if manoeuvre else ()
+    path = native.fly(flight, (*orders, *new), duration, dt)
+    if path is not None:
+        return path
     follower = Follower(flight, (*orders, *new))
     path = []
     for step in range(round(duration / dt) + 1):
@@ -299,7 +315,7 @@ def _option(flight, manoeuvre, nominal, s, orders=()):
         return None
     path = paths[0]
     radius = np.linalg.norm(paths[:, :, :2] - path[:, :2], axis=2).max(axis=0)
-    option = _Option(manoeuvre, path, radius, paths[:, :, 2].min(axis=0), paths[:, :, 2].max(axis=0))
+    option = _Option(manoeuvre, path, radius, paths[:, :, 2].min(axis=0), paths[:, :, 2].max(axis=0), doubt=_doubt(flight, level, s))
     if manoeuvre:
         # Every manoeuvre ends on the route, so the gap at the end is time gained or lost.
         option.delay = float(np.linalg.norm(path[-1, :2] - nominal.path[-1, :2])) / flight.state.speed
@@ -310,6 +326,17 @@ def _option(flight, manoeuvre, nominal, s, orders=()):
         if s.late_reaction > s.reaction:
             option.late = partial(_started_late, flight, manoeuvre, nominal, option, s, orders)
     return option
+
+
+def _doubt(flight, level, s):
+    """The margins of the prediction at every step, or None. After the last horizon they stay the same."""
+    if getattr(flight, "doubt", None) is None:
+        return None
+    times = np.arange(round(s.horizon / s.dt) + 1) * s.dt
+    found = np.column_stack([np.interp(times, flight.route.times, m) for m in np.transpose(flight.doubt)])
+    if level is not None:
+        found[:, 1] = 0.0  # with an order, its altitude is not a guess any more
+    return found
 
 
 def _started_late(flight, manoeuvre, nominal, option, s, orders):
@@ -327,6 +354,7 @@ def _started_late(flight, manoeuvre, nominal, option, s, orders):
         np.concatenate([np.zeros(wait), option.radius[:-wait]]),
         np.concatenate([first[:, 2], option.low[:-wait]]),
         np.concatenate([first[:, 2], option.high[:-wait]]),
+        doubt=option.doubt,
     )
 
 
@@ -346,14 +374,17 @@ def _compatible(a, b, buffer, s, times=None):
     Between two samples the relative path is treated as straight. The altitudes of all the
     weights form a band, so the weights between the extremes are covered too.
     """
-    distance, vertical = (v[: times and times - 1] for v in _separations(a, b))
+    distance, vertical = (v[: times and times - 1] for v in _separations(a, b, s.doubt))
     minimum = s.minima.horizontal + buffer + MAX_RELATIVE_ACCELERATION * s.dt**2 / 8
     lost = (distance < minimum) & (vertical < s.minima.vertical - VERTICAL_TOLERANCE)
     return not lost.any()
 
 
-def _separations(a, b):
-    """Smallest horizontal and vertical distance in each step, for the worst weights."""
+def _separations(a, b, part=0.0):
+    """Smallest horizontal and vertical distance in each step, for the worst weights.
+
+    They are reduced by a `part` of the margins of both predictions. Independent errors add as squares.
+    """
     gap = (b.path - a.path)[:, :2]
     start, move = gap[:-1], np.diff(gap, axis=0)
     speed_sq = np.einsum("ij,ij->i", move, move)
@@ -362,6 +393,10 @@ def _separations(a, b):
     radius = a.radius + b.radius
     distance -= np.maximum(radius[:-1], radius[1:])
     vertical = np.maximum(a.low - b.high, b.low - a.high)
+    if part and (a.doubt is not None or b.doubt is not None):
+        both = part * np.sqrt(sum(o.doubt**2 for o in (a, b) if o.doubt is not None))
+        distance -= np.maximum(both[:-1, 0], both[1:, 0])
+        vertical = vertical - both[:, 1]
     return np.maximum(distance, 0.0), np.maximum(np.minimum(vertical[:-1], vertical[1:]), 0.0)
 
 

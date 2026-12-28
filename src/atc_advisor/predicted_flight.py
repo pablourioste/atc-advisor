@@ -17,7 +17,9 @@ import math
 from bisect import bisect_right
 from dataclasses import dataclass, field, replace
 
-from .atmosphere import speed_of_sound
+import numpy as np
+
+from .atmosphere import Steady, speed_of_sound
 from .engine import Clearance
 from .fleet import FLEET
 from .performance import aircraft_type
@@ -63,19 +65,9 @@ class Route:
 
 
 @dataclass(frozen=True)
-class Steady:
-    """The same wind everywhere: a class, so that it can be sent to other processes."""
-
-    east: float
-    north: float
-
-    def __call__(self, x, y, altitude):
-        return self.east, self.north
-
-
-@dataclass(frozen=True)
 class PredictedFlight(PointMassFlight):
     route: Route = field(default=None, compare=False, repr=False)
+    doubt: np.ndarray | None = field(default=None, compare=False, repr=False)  # margins at the times of the route [m]
     clock: float = 0.0  # where it is on its route [s]
     on_route: bool = True  # own navigation, horizontal
     joining: bool = False  # after a vector: flying back along the route
@@ -148,12 +140,13 @@ class PredictedFlight(PointMassFlight):
         return super().velocity()
 
 
-def from_prediction(id, code, times, points, goal=None, wind=None):
+def from_prediction(id, code, times, points, goal=None, wind=None, doubt=None):
     """The flight of one real aircraft.
 
     `points` are (x, y, altitude) at `times`, the first one now. `goal` is the altitude that its pilot has selected,
     if we know it, and `wind` the measured (east, north). Without a wind, it is the one that explains the ground
     speed of an aircraft of this type at its usual Mach number: right along the track, unknown across it.
+    `doubt` are the margins (horizontal, vertical) of each point.
     """
     route = Route(times, points)
     x, y, altitude = route.points[0]
@@ -175,10 +168,10 @@ def from_prediction(id, code, times, points, goal=None, wind=None):
             if slow <= speed <= fast and kind.can_reach(mass, speed, altitude):
                 state = PointMassState(x, y, altitude, speed, heading, mass, climb)
                 target = Clearance(heading=heading, altitude=float(goal), mach=speed / speed_of_sound(altitude))
-                return PredictedFlight(id, state, target, kind, blowing, route=route), known
+                return PredictedFlight(id, state, target, kind, blowing, route=route, doubt=doubt), known
     state = PointMassState(x, y, altitude, speed, heading, USUAL_WEIGHT * kind.max_mass, climb)
     target = Clearance(heading=heading, altitude=float(goal), mach=speed / speed_of_sound(altitude))
-    return PredictedFlight(id, state, target, kind, blowing, route=route, able=False), False
+    return PredictedFlight(id, state, target, kind, blowing, route=route, doubt=doubt, able=False), False
 
 
 def _heading(velocity, wind):

@@ -5,6 +5,7 @@ flight levels, and the day is assumed to be standard (no temperature deviation).
 """
 
 import math
+from dataclasses import dataclass
 from functools import lru_cache
 
 G = 9.80665  # [m/s^2]
@@ -52,7 +53,18 @@ def calm(x, y, altitude):
     return 0.0, 0.0
 
 
+@dataclass(frozen=True)
+class Steady:
+    """The same wind everywhere: a class, so that it can be sent to other processes."""
+
+    east: float
+    north: float
+
+    def __call__(self, x, y, altitude):
+        return self.east, self.north
+
+
 def uniform_wind(from_direction, speed):
     """Wind with the meteorological convention: the direction (rad) it blows FROM."""
     east, north = -speed * math.sin(from_direction), -speed * math.cos(from_direction)
-    return lambda x, y, altitude: (east, north)
+    return Steady(east, north)
