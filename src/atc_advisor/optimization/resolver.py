@@ -5,6 +5,7 @@
 2. Compatibility. Two manoeuvres are compatible if the aircraft stay separated for the whole
    horizon, for every weight inside the uncertainty and with an extra buffer. This must also hold
    if one pilot, or both, start late. Plans that need quick pilots are a last resort, and say so.
+   Aircraft that are already inside the buffer only have to keep the part that they have.
 3. Search. Choose one option per aircraft ("do nothing" is free) with the lowest total cost and
    every pair compatible. Plans are explored in order of cost, so the first one found is the
    global optimum OF THE CATALOGUE. There are no local minima, unlike IPOPT.
@@ -43,6 +44,7 @@ class Settings:
     late_reaction: float = 60.0  # the plan must also work if a pilot is this slow [s]
     mass_error: float = 0.10  # relative; use 0 when the aircraft reports its weight
     buffer: float = 1 * NM  # added to the horizontal minimum
+    own_room: bool = False  # True: two aircraft that are already nearer than that only keep the buffer that they have
     # Catalogue
     turns_deg: tuple = (10, 20, 30)
     holds: tuple = (60.0, 120.0, 180.0, 240.0)  # time on the vector before it returns [s]
@@ -103,6 +105,7 @@ class _Option:
     cost: float = 0.0
     delay: float = 0.0
     doubt: np.ndarray | None = None  # (times, 2): margin of the prediction, horizontal and vertical
+    before: np.ndarray | None = None  # the path without this order
     late: object = None  # the same manoeuvre started late, or a function that flies it if needed
 
     def starts(self):
@@ -113,6 +116,27 @@ class _Option:
 
 
 def advise(airspace, settings=Settings(), orders=None, refused=frozenset(), movers=None):
+    """`_advise`, and again with `own_room` if there was no plan that also works with slow pilots.
+
+    Two aircraft side by side at 5.5 NM can never have 6 NM in the first minute, so with the whole buffer every plan
+    is refused, also a turn away from each other. The minimum itself is never reduced.
+    """
+    advice = _advise(airspace, settings, orders, refused, movers)
+    if advice.message == CLEAR or any(not p.needs_quick_pilots for p in advice.plans) or settings.own_room:
+        return advice
+    other = _advise(airspace, replace(settings, own_room=True), orders, refused, movers)
+    if advice.plans and all(p.needs_quick_pilots for p in other.plans):
+        return advice
+    other = replace(other, plans=[replace(p, reason=p.reason + LESS_ROOM) for p in other.plans])
+    return other if other.plans or other.least_bad else advice
+
+
+TURNING = 30.0  # s that a turn needs to open some distance (assumed)
+CLEAR = "No conflict expected."
+LESS_ROOM = " They are already near the minimum: this plan keeps it, with less than the usual buffer."
+
+
+def _advise(airspace, settings, orders, refused, movers):
     """Return an `Advice` with up to `settings.suggestions` different plans.
 
     `orders` ({flight id: [Order]}) are the instructions still being followed: "do nothing" then
@@ -131,12 +155,12 @@ def advise(airspace, settings=Settings(), orders=None, refused=frozenset(), move
     ahead = [e for a, b in pairs for e in _wakes(flights, a, options[a][0], b, options[b][0], s)]
     ahead = sorted((e for e in ahead if e.start < s.look_ahead), key=lambda e: e.start)
     if all(_compatible(options[a][0], options[b][0], 0.0, s, soon) for a, b in pairs):
-        return Advice([], message="No conflict expected.", wakes=ahead)
+        return Advice([], message=CLEAR, wakes=ahead)
 
     conflicts = conflicts_along(ids, np.array([options[i][0].path for i in ids]), s.dt, s.minima)
     in_time = [c for c in conflicts if c.start < s.look_ahead and (c.a, c.b) in pairs]
     # Every pair that is not clean over the whole horizon, with the buffer.
-    unsafe = [p for p in pairs if not _compatible(options[p[0]][0], options[p[1]][0], s.buffer, s)]
+    unsafe = [p for p in pairs if not _compatible(options[p[0]][0], options[p[1]][0], None, s)]
     movable = sorted({i for pair in unsafe for i in pair if movers is None or i in movers})
     fixed = [i for i in ids if i not in movable]
     for i in movable:
@@ -145,7 +169,7 @@ def advise(airspace, settings=Settings(), orders=None, refused=frozenset(), move
             if (i, m.clearance) in refused:
                 continue
             option = _option(flights[i], m, nominal, s, orders.get(i, ()))
-            if option and all(_compatible(option, options[j][0], s.buffer, s) for j in fixed):
+            if option and all(_compatible(option, options[j][0], None, s) for j in fixed):
                 options[i].append(option)
 
     def wakes(i, a, j, b):  # of two chosen options, if one of them is an order
@@ -316,6 +340,7 @@ def _option(flight, manoeuvre, nominal, s, orders=()):
     path = paths[0]
     radius = np.linalg.norm(paths[:, :, :2] - path[:, :2], axis=2).max(axis=0)
     option = _Option(manoeuvre, path, radius, paths[:, :, 2].min(axis=0), paths[:, :, 2].max(axis=0), doubt=_doubt(flight, level, s))
+    option.before = nominal.path if nominal else path
     if manoeuvre:
         # Every manoeuvre ends on the route, so the gap at the end is time gained or lost.
         option.delay = float(np.linalg.norm(path[-1, :2] - nominal.path[-1, :2])) / flight.state.speed
@@ -355,6 +380,7 @@ def _started_late(flight, manoeuvre, nominal, option, s, orders):
         np.concatenate([first[:, 2], option.low[:-wait]]),
         np.concatenate([first[:, 2], option.high[:-wait]]),
         doubt=option.doubt,
+        before=nominal.path,
     )
 
 
@@ -369,15 +395,28 @@ def _is_wrong_level(altitude, track):
 
 
 def _compatible(a, b, buffer, s, times=None):
-    """True if both stay separated with any weight. It is conservative inside each step.
+    """True if both stay separated with any weight. It is conservative inside each step. `buffer` None: the usual one.
 
     Between two samples the relative path is treated as straight. The altitudes of all the
     weights form a band, so the weights between the extremes are covered too.
     """
+    if buffer is None:
+        buffer = _room(a, b, s) if s.own_room else s.buffer
     distance, vertical = (v[: times and times - 1] for v in _separations(a, b, s.doubt))
     minimum = s.minima.horizontal + buffer + MAX_RELATIVE_ACCELERATION * s.dt**2 / 8
     lost = (distance < minimum) & (vertical < s.minima.vertical - VERTICAL_TOLERANCE)
     return not lost.any()
+
+
+def _room(a, b, s):
+    """The buffer that two aircraft have before any order can change it, `s.buffer` at most."""
+    steps = round((s.late_reaction + TURNING) / s.dt) + 1
+    gap = b.before[:steps] - a.before[:steps]
+    level = np.abs(gap[:, 2]) < s.minima.vertical
+    if not level.any():
+        return s.buffer
+    nearest = np.linalg.norm(gap[level, :2], axis=1).min() - s.minima.horizontal - MAX_RELATIVE_ACCELERATION * s.dt**2 / 8
+    return min(max(float(nearest), 0.0), s.buffer)
 
 
 def _separations(a, b, part=0.0):
@@ -403,7 +442,7 @@ def _separations(a, b, part=0.0):
 def _always_compatible(a, b, s):
     """Compatible if both start on time, if one starts late and if both do."""
     return all(
-        _compatible(x, y, s.buffer, s)
+        _compatible(x, y, None, s)
         for x in a.starts()
         for y in b.starts()
     )
@@ -427,7 +466,7 @@ def _search(ids, options, others, s, verify, wakes):
     """
     @cache
     def compatible(i, a, j, b):
-        return _compatible(options[i][a], options[j][b], s.buffer, s)
+        return _compatible(options[i][a], options[j][b], None, s)
 
     # Slow pilots are only checked when a plan is the next candidate: flying them takes time.
     @cache

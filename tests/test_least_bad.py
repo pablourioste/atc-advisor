@@ -12,6 +12,7 @@ from test_resolver import SMALL, S, flown, meeting
 from atc_advisor.controller import Controller
 from atc_advisor.engine import Airspace
 from atc_advisor.optimization.resolver import _least_bad, _option, _shortfall, advise, catalogue
+from atc_advisor.separation import conflicts_along
 from atc_advisor.units import FT, NM
 
 
@@ -31,10 +32,13 @@ def worst_moment(traffic, manoeuvres):
 
 def test_it_only_appears_when_nothing_is_safe():
     assert advise(crossing()).least_bad is None
-    assert advise(crossing(110.0)).least_bad is None  # there are plans for quick pilots
+    for seconds in (110.0, 70.0):  # there are plans for quick pilots; in the second one, with less buffer
+        advice = advise(crossing(seconds))
+        assert advice.least_bad is None and all(p.needs_quick_pilots for p in advice.plans)
+        assert conflicts_along(*flown(crossing(seconds), advice.plans[0]), 1.0) == []
 
 
-@pytest.mark.parametrize("seconds", [70.0, 50.0, 35.0])
+@pytest.mark.parametrize("seconds", [60.0, 50.0, 35.0])
 def test_it_is_marked_as_not_safe_and_really_helps(seconds):
     traffic = crossing(seconds)
     advice = advise(traffic)

@@ -197,3 +197,27 @@ def test_the_buffer_also_protects_aircraft_that_are_not_moved(miles):
     for plan in advise(traffic, SMALL).plans:
         assert "SIDE" not in plan.manoeuvres
         assert plan.closest >= HORIZONTAL_MIN + SMALL.buffer
+
+
+def side_by_side(miles, converging_deg):
+    """Same level, one to the north of the other, and it slowly comes nearer."""
+    a = Flight.cruising("A", State(0, 0, 35000 * FT, V, math.radians(90)))
+    b = Flight.cruising("B", State(0, miles * NM, 35000 * FT, V, math.radians(90 + converging_deg)))
+    return Airspace([a, b])
+
+
+def test_aircraft_already_inside_the_buffer_get_a_safe_plan_and_it_says_so():
+    traffic = side_by_side(5.6, 0.5)
+    advice = advise(traffic, SMALL)
+    assert advice.plans and not advice.plans[0].needs_quick_pilots
+    for plan in advice.plans:
+        assert "less than the usual buffer" in plan.reason
+        assert plan.closest >= HORIZONTAL_MIN
+        for delay in (SMALL.reaction, SMALL.late_reaction):
+            assert conflicts_along(*flown(traffic, plan, replace(SMALL, reaction=delay)), 1.0) == []
+
+
+def test_the_whole_buffer_is_kept_when_there_is_time_for_it():
+    plans = advise(side_by_side(8.0, 3.0), SMALL).plans
+    assert plans and all(p.closest >= HORIZONTAL_MIN + SMALL.buffer - 1 for p in plans)
+    assert not any("less than" in p.reason for p in plans)
