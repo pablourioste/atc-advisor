@@ -4,7 +4,8 @@ Recorded traffic cannot answer it: somebody already separated those aircraft. In
 nobody did, and we know the path that every aircraft really flew. For each group of red alerts:
 
 1. The resolver makes its best plan, with what the network expected.
-2. Each aircraft with an order flies its REAL path, plus the difference that the order makes in the model.
+2. Each aircraft with an order flies its REAL path, plus the difference that the order makes in the model. With a
+   new level, it goes to that level and stays there (`really_flown`).
 3. Everybody else flies its real path. Is separation lost in the next 5 minutes, or not?
 
 So the plan has to survive the errors of the network, not only its own expectations. It is still an estimate: the
@@ -34,6 +35,7 @@ from atc_advisor.units import NM
 
 ROWS = 31  # 5 minutes
 PILOTS = (15.0, 45.0)  # seconds until the aircraft starts to move
+JOIN = 60.0  # s (assumed)
 
 
 def solve(task):
@@ -57,12 +59,31 @@ def solve(task):
             flight, s = problem.airspace.flights[name], SETTINGS
             nominal = fly(flight, None, None, s.horizon, 1.0, 0.0)
             moved = fly(flight, manoeuvre, tuple(nominal[round(s.look_ahead)]), s.horizon, 1.0, delay)
-            change, n = (moved - nominal)[:: int(STEP)][:ROWS], ids.index(name)
-            lat, lon = paths[n, :, 0], paths[n, :, 1]
-            flown[n] = np.column_stack([lat + change[:, 1] / EARTH, lon + change[:, 0] / (EARTH * np.cos(lat)), paths[n, :, 2] + change[:, 2]])
+            n, every = ids.index(name), slice(None, None, int(STEP))
+            level = manoeuvre.clearance.altitude is not None
+            flown[n] = really_flown(paths[n], nominal[every][:ROWS], moved[every][:ROWS], level, delay)
         after = real_losses(flown, ids, MINIMA)
         result[delay] = [start for pair, start in after.items() if pair & problem.movers and before.get(pair) != 0]
     return result
+
+
+def really_flown(path, nominal, moved, new_level, delay):
+    """What an aircraft would have flown with the order: latitude, longitude, altitude, one row every STEP seconds.
+
+    To the sides, its real path plus the difference that the order makes in the model. The altitude cannot be added like
+    that: "stop at FL360" ends at FL360, also if that day the aircraft descended faster than the model. So with a
+    new level it is the one of the model, and the difference when the pilot reacts disappears in JOIN seconds.
+    """
+    lat, lon, height = path.T
+    change = moved - nominal
+    if new_level:
+        seconds = STEP * np.arange(len(path))
+        then = np.interp(delay, seconds, height - moved[:, 2])
+        rest = moved[:, 2] + then * np.clip(1 - (seconds - delay) / JOIN, 0, 1)
+        height = np.where(seconds <= delay, height, rest)
+    else:
+        height = height + change[:, 2]
+    return np.column_stack([lat + change[:, 1] / EARTH, lon + change[:, 0] / (EARTH * np.cos(lat)), height])
 
 
 def problems(answers, winds, types, most, margins=None, settings=SETTINGS, seed=0):
