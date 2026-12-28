@@ -189,6 +189,8 @@ async function advise() {
   try { Object.assign(mine, await ask(`/proposal?seconds=${mine.seconds}&a=${encodeURIComponent(mine.a)}&b=${encodeURIComponent(mine.b)}`)); } catch (e) { mine.failure = e.message; }
   show();
 }
+let weakOpen = false;  // the list is written again at each moment: remember if they are shown
+document.addEventListener("toggle", e => { if (e.target.closest && e.target.closest("#list")) weakOpen = e.target.open; }, true);
 const nameOf = i => { const a = moment.aircraft.find(p => p.id === i); return clean(a && a.number || i); };
 const isNow = a => a.now.distance < 5 && a.now.height < 900;
 function outcome(a) {
@@ -208,7 +210,9 @@ function showReal() {
   const card = a => `<div class="card pick ${a.level} ${picked && picked[0] === a.a && picked[1] === a.b ? "on" : ""}" data-pair="${clean(a.a)}|${clean(a.b)}"><span class="tag">${a.level === "red" ? "● ROJA" : "▲ AMARILLA"}</span> ${nameOf(a.a)} y ${nameOf(a.b)}<br>` +
     (isNow(a) ? "Ya están por debajo de los mínimos" : a.level === "red" ? `La red espera que se pierda la separación en ${clock(a.start)}` : `Podría perderse en ${clock(a.start)}`) +
     `<br><span class="soft">Ahora: ${a.now.distance.toFixed(1)} NM y ${Math.round(a.now.height)} ft<br>Los 5 min siguientes: ${outcome(a)}</span>${proposal(a)}</div>`;
-  lastList = put("list", "<h2>Alertas</h2>" + (alerts.map(card).join("") || "<p>Ninguna.</p>") +
+  const weak = a => a.level === "yellow" && a.need > 0.5, first = alerts.filter(a => !weak(a)), rest = alerts.filter(weak);
+  lastList = put("list", "<h2>Alertas</h2>" + (first.map(card).join("") || "<p>Ninguna importante.</p>") +
+    (rest.length ? `<details ${weakOpen ? "open" : ""}><summary>Poco probables (${rest.length})</summary>${rest.map(card).join("")}</details>` : "") +
     '<p class="soft">Sin tierra ni sectores, solo aviones por encima de 7500 m. La red sabe por dónde fueron otros vuelos los días anteriores, pero no ve los planes de vuelo ni las órdenes del controlador real: muchas alertas no llegan a nada porque alguien ya lo tenía previsto.</p>', lastList);
 }
 const show = () => real ? showReal() : sim && showSim();

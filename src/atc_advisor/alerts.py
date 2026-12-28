@@ -1,8 +1,11 @@
 """Alerts for real traffic: the trajectory network joined to the exact detector.
 
 RED     the expected paths lose separation: "it will happen".
-YELLOW  they do if both aircraft use up their margins: "it could happen". Only for the next two
-        minutes, because further away the margins are so large that almost everything is yellow.
+YELLOW  they do if the errors use up the margins: "it could happen". Only for the next two minutes,
+        because further away the margins are so large that almost everything is yellow. The horizontal
+        and the vertical margin share one budget: all of one, or half of each, but never all of both,
+        because two rare errors at the same time are much rarer. `need` says how much of the budget
+        it takes, so the ones that need little can be shown first.
 
 The network only predicts. Separation is always decided by `conflict.time_to_conflict`, along
 the whole path and not only at the predicted instants: head-on aircraft close 15 NM in a minute.
@@ -17,6 +20,7 @@ from .prediction.windows import EARTH, HORIZONS, to_latlon
 from .rules import EN_ROUTE, Minima
 
 RED, YELLOW = "red", "yellow"
+PARTS = 8  # the budget of the margins is spent in eighths
 
 
 @dataclass(frozen=True)
@@ -25,6 +29,7 @@ class Alert:
     b: str
     level: str
     start: float  # seconds until separation is, or could be, lost
+    need: float = 0.0  # share of the margins that the errors must use up: 0 for red, up to 1 for yellow
 
 
 def find_alerts(windows, prediction, margins, minima=EN_ROUTE, yellow_until=120.0):
@@ -48,19 +53,31 @@ def find_alerts(windows, prediction, margins, minima=EN_ROUTE, yellow_until=120.
         gap = path[1:] - path[0]
         both = np.hypot(margins[i + 1 :], margins[i])  # independent errors add as squares
         for j in np.flatnonzero(_can_meet(gap, both, minima)):
-            level, start = _worst(gap[j], both[j], times, minima, yellow_until)
+            level, start, need = _worst(gap[j], both[j], times, minima, yellow_until)
             if level:
-                alerts.append(Alert(windows.group[i], windows.group[i + 1 + j], level, start))
+                alerts.append(Alert(windows.group[i], windows.group[i + 1 + j], level, start, need))
     return sorted(alerts, key=lambda alert: (alert.level != RED, alert.start))
 
 
 def _worst(gap, margin, times, minima, yellow_until):
     red = _first_loss(gap, times, minima)
     if red is not None:
-        return RED, red
+        return RED, red, 0.0
     soon = times <= yellow_until
-    yellow = _first_loss(gap[soon], times[soon], minima, margin[soon])
-    return (YELLOW, yellow) if yellow is not None else (None, None)
+    gap, times, margin = gap[soon], times[soon], margin[soon]
+    if _first_loss(gap, times, minima, margin) is None:  # not even with all of both: the usual case
+        return None, None, None
+    starts = [s for s in _spend(PARTS, gap, times, minima, margin) if s is not None]
+    if not starts:
+        return None, None, None
+    spent = next(n for n in range(PARTS + 1) if any(s is not None for s in _spend(n, gap, times, minima, margin)))
+    return YELLOW, min(starts), spent / PARTS
+
+
+def _spend(spent, gap, times, minima, margin):
+    """First loss for each way to share `spent` parts between the horizontal and the vertical margin."""
+    for n in range(spent + 1):
+        yield _first_loss(gap, times, minima, margin * (np.array([n, spent - n]) / PARTS))
 
 
 def _first_loss(gap, times, minima, margin=None):

@@ -55,6 +55,10 @@ Recorded traffic cannot say if a red alert was right. In most of the "false" one
 
 What the exam does not measure: the shifted aircraft do not avoid each other, real losses of 5 NM are too few to give a percentage, and all the days are from December 2026.
 
+### Yellow alerts
+
+The horizontal and the vertical margin share one budget (`alerts.py`): a yellow needs all of one, or half of each, but not all of both. Chosen on 26 and 27 December, then checked on an hour of 15 September that was not used to choose it: 3531 yellow alerts in recorded traffic became 2672 (-24 %), and in shifted traffic all the 393 losses within 2 minutes were still warned. Each alert says in `need` how much of the budget it takes. The screen puts the ones above one half in a closed list: they come true about 7 times less often.
+
 ## How the join is judged
 
 The aircraft of a red alert get a plan made with what the network **expects**. Then, in shifted traffic, everybody flies what it **really** flew, and the ones with an order fly the change of that order. The question is if separation is lost. So a plan has to survive the errors of the network:

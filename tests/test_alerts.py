@@ -86,6 +86,19 @@ def test_vertical_margin():
     assert alerts(w, margins)[0].level == YELLOW
 
 
+def test_both_margins_share_one_budget():
+    margins = np.zeros((2, len(HORIZONS), 2))
+    margins[:] = 4 * NM / math.sqrt(2), 800 * FT / math.sqrt(2)  # of the pair: 4 NM and 800 ft
+    # 1 NM and 200 ft too many: a quarter of each margin, half of the budget (and a bit, to be below the minima).
+    (alert,) = alerts(observed((0, 0, 10000, 0, 0), (5.9 * NM, 0, 10000 + 1190 * FT, 0, 0)), margins)
+    assert alert.level == YELLOW and alert.need == pytest.approx(0.5)
+    # 3 NM and 600 ft too many: it would take three quarters of both at the same time.
+    assert alerts(observed((0, 0, 10000, 0, 0), (7.9 * NM, 0, 10000 + 1590 * FT, 0, 0)), margins) == []
+    # Only one of the two, however large, is still an alert.
+    (alert,) = alerts(observed((0, 0, 10000, 0, 0), (8.9 * NM, 0, 10000, 0, 0)), margins)
+    assert alert.need == pytest.approx(1.0)
+
+
 def test_red_goes_first():
     w = observed(
         (0, 0, 10000, 0, 0), (7 * NM, 0, 10000, 0, 0), (0, 200 * V, 10000, math.pi, 0)

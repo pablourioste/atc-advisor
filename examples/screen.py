@@ -337,7 +337,7 @@ class Recording:
             ],
             "alerts": {
                 label: [
-                    {"a": str(x["alert"].a), "b": str(x["alert"].b), "level": x["alert"].level, "start": x["alert"].start}
+                    {"a": str(x["alert"].a), "b": str(x["alert"].b), "level": x["alert"].level, "start": x["alert"].start, "need": x["alert"].need}
                     | {k: x[k] | {"distance": x[k]["distance"] / NM, "height": x[k]["height"] / FT} for k in ("now", "really")}
                     for x in found
                 ]
