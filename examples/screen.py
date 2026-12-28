@@ -240,7 +240,7 @@ class Recording:
         from atc_advisor.prediction.wind import from_table
         from atc_advisor.ui.recorded import Recorded
 
-        models = {level: ROOT / "outputs" / "approved_20261228" / f"chooser_{level}.pt" for level in ("95", "99")}
+        models = {level: ROOT / "outputs" / "approved_20261228_seasons" / f"chooser_{level}.pt" for level in ("95", "99")}
         missing = [str(p.relative_to(ROOT)) for p in (RECORDING, *models.values()) if not p.exists()]
         if missing:
             raise FileNotFoundError(f"missing files: {', '.join(missing)}")

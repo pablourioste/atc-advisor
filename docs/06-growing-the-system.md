@@ -53,7 +53,14 @@ A network is joined to the resolver only after `examples/final_exam.py` says REA
 
 Recorded traffic cannot say if a red alert was right. In most of the "false" ones the pilot selected another altitude after the alert, so somebody may have solved that conflict. The exam therefore uses **shifted traffic** (`examples/shifted_traffic.py`): every aircraft keeps its real path, moved in time by a random multiple of 5 minutes. The pairs that meet were never separated by a controller, and what happens next is known.
 
-What the exam does not measure: the shifted aircraft do not avoid each other, real losses of 5 NM are too few to give a percentage, and all the days are from December 2026.
+What the exam does not measure: the shifted aircraft do not avoid each other, real losses of 5 NM are too few to give a percentage, and there are no days of winter storms or of spring.
+
+The network in use was trained with 11 days of June, September and December 2026. It passed on 16 and 17 September, days that were not even downloaded when it was frozen. What we learned on the way:
+
+- **Several seasons.** Trained only with December, the margins of 95 % were too short in other months. With three seasons they stay inside the limits on every day tested.
+- **Days before, near the day.** The routes of other days are the home-made flight plan. With only 2 days before, the gain over tuned physics on 27 December falls from 33.3 % to 27.3 %. Import the week before of any day that is examined.
+- **More days of the same season, or a larger network**, give nothing.
+- **Turns without any sign yet** are still the largest error: about 4 NM of mean at 5 minutes. The missing information is the flight plan.
 
 ### Yellow alerts
 

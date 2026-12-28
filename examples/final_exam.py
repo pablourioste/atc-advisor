@@ -17,6 +17,9 @@ wrong (prediction/feed.py), and the network failed. With wrong clocks the truth 
 judged, so an hour that `bad_feed` marks before any prediction is replaced by the next one of SPARE, and the exam says it.
 The 18th stays as failed. The new exam days are 26 and 27 December, chosen before opening them.
 
+Passed on 26 and 27 December 2026 by the first network, and on 16 and 17 September 2026 by the one trained with
+June, September and December, with the same limits. None of those days can be an exam again.
+
 Run from the project folder:  python examples/final_exam.py <day> <hours, with commas> [minutes between instants] [name of the files]
 """
 
