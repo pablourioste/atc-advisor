@@ -105,29 +105,32 @@ class _Option:
         return (self, self.late) if self.late else (self,)
 
 
-def advise(airspace, settings=Settings(), orders=None, refused=frozenset()):
+def advise(airspace, settings=Settings(), orders=None, refused=frozenset(), movers=None):
     """Return an `Advice` with up to `settings.suggestions` different plans.
 
     `orders` ({flight id: [Order]}) are the instructions still being followed: "do nothing" then
     means to continue with them. `refused` has the (flight id, clearance) pairs that a pilot could
     not accept. While a flight is on a vector, `flight.target.heading` must be its route.
+
+    With `movers`, only those flights can get orders, and what happens between two of the others is not
+    looked at: in real traffic there is always another problem somewhere, and it has its own advice.
     """
     s, orders = settings, orders or {}
     flights = airspace.flights
     ids = sorted(flights)
     options = {i: [_option(flights[i], None, None, s, orders.get(i, ()))] for i in ids}
     soon = round(s.look_ahead / s.dt) + 1
-    pairs = list(combinations(ids, 2))
+    pairs = [p for p in combinations(ids, 2) if movers is None or not movers.isdisjoint(p)]
     ahead = [e for a, b in pairs for e in _wakes(flights, a, options[a][0], b, options[b][0], s)]
     ahead = sorted((e for e in ahead if e.start < s.look_ahead), key=lambda e: e.start)
     if all(_compatible(options[a][0], options[b][0], 0.0, s, soon) for a, b in pairs):
         return Advice([], message="No conflict expected.", wakes=ahead)
 
     conflicts = conflicts_along(ids, np.array([options[i][0].path for i in ids]), s.dt, s.minima)
-    in_time = [c for c in conflicts if c.start < s.look_ahead]
+    in_time = [c for c in conflicts if c.start < s.look_ahead and (c.a, c.b) in pairs]
     # Every pair that is not clean over the whole horizon, with the buffer.
     unsafe = [p for p in pairs if not _compatible(options[p[0]][0], options[p[1]][0], s.buffer, s)]
-    movable = sorted({i for pair in unsafe for i in pair})
+    movable = sorted({i for pair in unsafe for i in pair if movers is None or i in movers})
     fixed = [i for i in ids if i not in movable]
     for i in movable:
         nominal = options[i][0]
@@ -144,7 +147,7 @@ def advise(airspace, settings=Settings(), orders=None, refused=frozenset()):
 
     def solve(options, s):
         known, others = {}, {j: options[j][0] for j in fixed}  # known: flights already flown by the check
-        verify = partial(_verified, airspace, s=s, known=known, orders=orders)
+        verify = partial(_verified, airspace, s=s, known=known, orders=orders, pairs=pairs)
         plans, complete = _search(movable, options, others, s, verify, wakes)
         return [replace(p, reason=_explain(p, in_time)) for p in plans], complete
 
@@ -509,7 +512,7 @@ def _shortfall(a, b, s):
 # --- 4. Independent check and explanation ---
 
 
-def _verified(airspace, manoeuvres, s, known, orders, dt=1.0):
+def _verified(airspace, manoeuvres, s, known, orders, pairs=None, dt=1.0):
     """Fly the plan again, finely. Return the closest distance, or None if separation is lost."""
     ids, closest = sorted(airspace.flights), math.inf
     versions = {i: _weights(airspace.flights[i], s.mass_error) for i in ids}
@@ -526,7 +529,7 @@ def _verified(airspace, manoeuvres, s, known, orders, dt=1.0):
 
     speeds = (False, True) if s.late_reaction > s.reaction else (False,)
     for n in range(max(map(len, versions.values()))):
-        for a, b in combinations(ids, 2):
+        for a, b in combinations(ids, 2) if pairs is None else pairs:
             for late_a, late_b in product(speeds if a in manoeuvres else (False,), speeds if b in manoeuvres else (False,)):
                 try:
                     pair = np.array([path(a, n, late_a), path(b, n, late_b)])
