@@ -38,9 +38,9 @@ PILOTS = (15.0, 45.0)  # seconds until the aircraft starts to move
 
 def solve(task):
     """One group of red alerts. Return a dictionary with what was proposed and what would have happened."""
-    problem, before, paths, ids = task
+    problem, before, paths, ids, settings = task
     began = time.perf_counter()
-    advice = propose(problem)
+    advice = propose(problem, settings)
     result = {"seconds": time.perf_counter() - began, "movers": len(problem.movers), "others": len(problem.airspace.flights),
               "start": min(before.values()) if before else None, "pairs": len(before)}  # fmt: skip
     plan = advice.plans[0] if advice.plans else advice.least_bad
@@ -48,6 +48,7 @@ def solve(task):
     result["plan"] = "none" if plan is None else "not safe" if not advice.plans else "quick pilots" if quick else "safe"
     if plan is None:
         return result
+    result["holds"], result["cost"] = plan.holds, plan.cost
     result["text"] = "; ".join(m.text for m in plan.manoeuvres.values())
     result["kinds"] = [m.kind for m in plan.manoeuvres.values()]
     for delay in PILOTS:
@@ -64,11 +65,15 @@ def solve(task):
     return result
 
 
-def problems(answers, winds, types, most, seed=0):
+def problems(answers, winds, types, most, margins=None, settings=SETTINGS, seed=0):
+    """`margins` are the ones of 95 % of the same windows. Without them the resolver believes the network."""
     windows, answer, tracks, names, times = answers
+    if margins is not None:
+        answer = answer[0], np.concatenate([answer[1], margins], axis=2)
     memory, tasks = from_table(winds), []
     for now, guesses, paths, ids, moves in shifted_tasks(windows, {"99": answer}, tracks, names, times, repeat=1):
-        move, (guess, margin) = dict(zip(ids, moves)), guesses["99"]
+        move, (guess, both) = dict(zip(ids, moves)), guesses["99"]
+        margin, usual = both[..., :2], both[..., 2:] if margins is not None else None
         alerts = [a for a in find_alerts(now, guess, margin, MINIMA) if a.level == RED and a.start > 0 and move[a.a] != move[a.b]]
         blowing = memory.at(now.now[:, 0], now.now[:, 1], now.now[:, 2], now.altitude)
         wind = {n: w for n, w in zip(now.group, blowing) if np.isfinite(w).all()}
@@ -76,12 +81,12 @@ def problems(answers, winds, types, most, seed=0):
         for alert in alerts:
             if {alert.a, alert.b} & done:
                 continue
-            problem = problem_of(alert, alerts, now, guess, types, wind)
+            problem = problem_of(alert, alerts, now, guess, types, wind, usual)
             done |= problem.movers
             some = [n for n, i in enumerate(ids) if i in problem.airspace.flights]
             here = [str(ids[n]) for n in some]
             before = {frozenset(map(str, p)): t for p, t in truth.items() if p & problem.movers and p <= set(here)}
-            tasks.append((problem, before, paths[some], here))
+            tasks.append((problem, before, paths[some], here, settings))
     order = np.random.default_rng(seed).permutation(len(tasks))
     print(f"{len(tasks)} groups of red alerts, {min(most, len(tasks))} of them tried")
     return [tasks[n] for n in order[:most]]
@@ -103,14 +108,16 @@ def report(results):
     false = [r for r in results if not r["pairs"]]
     created = [r for r in false if any(r.get(d) for d in PILOTS)]
     print(f"\nAlerts where nothing would have happened: {len(false)}. The plan creates a loss in {len(created)} of them")
+    print("Mean cost of a plan {:.0f} s. Part of the margins that it can take:".format(np.mean([r["cost"] for r in results if "cost" in r])),
+          dict(sorted(Counter(str(r["holds"]) for r in results if r["plan"] == "safe").items())))
     print("Orders:", dict(Counter(k for r in results for k in r.get("kinds", []))))
 
 
-def main(answers, winds, types, most=60):
+def main(answers, winds, types, most=60, margins=None):
     with open(answers, "rb") as file:  # our own file
         answers = pickle.load(file)
     kinds = pd.read_csv(types, usecols=["id", "type"], dtype=str, keep_default_na=False).drop_duplicates("id")
-    tasks = problems(answers, pd.read_csv(winds), dict(zip(kinds["id"], kinds["type"])), int(most))
+    tasks = problems(answers, pd.read_csv(winds), dict(zip(kinds["id"], kinds["type"])), int(most), margins)
     with ProcessPoolExecutor(8) as pool:
         results = list(pool.map(solve, tasks))
     report(results)

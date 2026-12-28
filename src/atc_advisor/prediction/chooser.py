@@ -30,6 +30,8 @@ from .route_book import RouteBook
 from .routes import MAX_PATHS as OF_TODAY
 from .routes import RouteMemory
 from .uncertainty import SIZE, errors, motion_now, pinball
+from .wind import WindMemory
+from .wind_push import WindPush, fit_push
 from .windows import HORIZONS, N_PAST
 
 H = len(HORIZONS)
@@ -100,6 +102,8 @@ class ChoicePredictor:
     scale: np.ndarray  # (how many of the others leave, motion now, horizons, 2)
     memory: RouteMemory | None = None
     book: RouteBook | None = None  # never with the day that is predicted
+    push: WindPush | None = None
+    wind: WindMemory | None = None  # without it, the prediction is the one of the network alone
 
     def __call__(self, windows):
         """Return positions (examples, horizons, 3) and margins (examples, horizons, 2)."""
@@ -107,13 +111,14 @@ class ChoicePredictor:
 
     def with_paths(self, windows, paths):
         prediction, doubt = choose(self.net, windows, gaps_of(windows, paths))
+        prediction = _pushed(prediction, windows, self.push, self.wind)
         size = np.maximum(_size(self.margins, windows, doubt), SMALLEST)
         size = size * self.scale[share_leaving(prediction, paths), motion_now(windows)]
         size[..., 0] += more_margin(windows)[:, None]  # 0, unless the clocks of the whole feed are wrong
         return prediction, size
 
-    def remember(self, memory, book=None):
-        return replace(self, memory=memory, book=book)
+    def remember(self, memory, book=None, wind=None):
+        return replace(self, memory=memory, book=book, wind=wind)
 
 
 def choose(net, windows, gaps):
@@ -134,8 +139,10 @@ def choose(net, windows, gaps):
     return up_to_selected(prediction, windows), torch.cat(doubts)
 
 
-def fit_choosers(windows, gaps, levels=(0.95, 0.99), seed=1, epochs=15, hidden=128, tell=None, net=None):
-    """Train one network (or take `net`, trained before with the same examples and seed) and, for each level, its margins. Return {level: ChoicePredictor}, without memory.
+def fit_choosers(windows, gaps, levels=(0.95, 0.99), seed=1, epochs=15, hidden=128, tell=None, net=None, wind=None):
+    """Train one network (or take `net`, trained before with the same examples and seed) and, for each level, its
+    margins. With `wind`, a `WindMemory` of the same days, it also learns what the wind ahead changes.
+    Return {level: ChoicePredictor}, without memory.
 
     The network, the margins and the calibration learn from different aircraft.
     """
@@ -149,14 +156,22 @@ def fit_choosers(windows, gaps, levels=(0.95, 0.99), seed=1, epochs=15, hidden=1
     net = net or train_chooser(*learn, *check, epochs=epochs, hidden=hidden, tell=tell)
     guess, doubt = choose(net, seen, some)
     prediction, unsure = choose(net, new, others)
+    push = None
+    if wind is not None:
+        push = fit_push(learn[0], choose(net, *learn)[0], wind, check[0], choose(net, *check)[0])
+        guess, prediction = _pushed(guess, seen, push, wind), _pushed(prediction, new, push, wind)
     paths = [start_from(new, True)[:, None, :, :2] + 1000 * others.astype(np.float32)]
     result = {}
     for level in levels:
         sizes = _train_margins(seen, doubt, errors(guess, seen), level)
         ratio = errors(prediction, new) / np.maximum(_size(sizes, new, unsure), SMALLEST)
         scale = _calibrate(ratio, share_leaving(prediction, paths), motion_now(new), level, groups=4)
-        result[level] = ChoicePredictor(net, sizes, scale)
+        result[level] = ChoicePredictor(net, sizes, scale, push=push)
     return result
+
+
+def _pushed(prediction, windows, push, wind):
+    return prediction if push is None or wind is None else push.correct(windows, prediction, wind)
 
 
 def train_chooser(windows, gaps, check, check_gaps, seed=0, epochs=15, hidden=128, rate=2e-3, tell=None):

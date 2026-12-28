@@ -27,6 +27,7 @@ import numpy as np
 import torch
 from alerts_report import count_all, positions
 from examine_session import ROOT
+from import_wind import load_winds
 from real_traffic_report import load
 from route_book_report import FOLDER, book_of, flight_numbers, routes
 from shifted_traffic import count_shifted, shifted_tasks
@@ -78,7 +79,8 @@ def main(day, hours, every=5, name="predictor"):
             continue
         windows.number = flight_numbers(windows.group, today, windows.now[:, 0])
         memory = RouteMemory(tracks, names)
-        answers = {k: p.remember(memory, book)(windows) for k, p in predictors.items()}
+        wind = load_winds([day], [hour]) if getattr(predictors["95"], "push", None) else None
+        answers = {k: p.remember(memory, book, wind)(windows) if wind else p.remember(memory, book)(windows) for k, p in predictors.items()}
         physics = constant_velocity(windows), np.zeros((len(windows), len(HORIZONS), 2))
         tasks = []
         for t in times:

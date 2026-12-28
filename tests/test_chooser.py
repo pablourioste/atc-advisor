@@ -109,3 +109,25 @@ def test_the_doubt_makes_the_margin_larger_where_the_paths_disagree(monkeypatch)
     place = windows.now[:, 1] * 6371000
     before, after = np.abs(place - 60000) < 15000, (place > 90000) & (np.abs(windows.now[:, 3]) < math.radians(1))
     assert np.median(margins[before, 4, 0]) > 3 * np.median(margins[after, 4, 0])
+
+
+def test_the_wind_is_used_only_if_it_is_there(monkeypatch):
+    """Each flight, one every 4000 s, has a tail wind that grows at its own rate."""
+    monkeypatch.setattr(module, "SMALLEST_GROUP", 100)
+    rng = np.random.default_rng(4)
+    rate = rng.uniform(-0.1, 0.1, 200)
+
+    class Growing:
+        def at(self, time, lat, lon, altitude, known=None):
+            return np.column_stack([np.zeros(len(time)), rate[(time // 4000).astype(int)] * (time % 4000)])
+
+    windows = cut([track(k * 4000.0, rng.uniform(220, 240), turn_at=1e9) for k in range(200)], [f"{k}" for k in range(200)])
+    windows.future[..., 0] += rate[(windows.now[:, 0] // 4000).astype(int)][:, None] * np.array(HORIZONS) ** 2 / 2
+    paths = [np.full((len(windows), sum(SOURCES), H, 2), np.nan)]
+    p = fit_choosers(windows, gaps_of(windows, paths), levels=(0.95,), epochs=5, hidden=16, wind=Growing())[0.95]
+    without, _ = p.with_paths(windows, paths)
+    guess, margins = p.remember(None, wind=Growing()).with_paths(windows, paths)
+    error, worse = (np.linalg.norm((g - windows.future)[..., :2], axis=-1) for g in (guess, without))
+    assert error[:, 4].mean() < 0.6 * worse[:, 4].mean()
+    assert (error <= margins[..., 0]).mean() > 0.93
+    assert np.allclose(without, choose(p.net, windows, gaps_of(windows, paths))[0])

@@ -15,20 +15,24 @@ import time
 import numpy as np
 import torch
 from examine_session import ROOT
+from import_wind import load_winds
 from real_traffic_report import load
 from route_book_report import FOLDER, book_of, flight_numbers, routes
 from train_predictor import motions, paired_gain
 
 from atc_advisor.prediction.chooser import fit_choosers, gaps_of
+from atc_advisor.prediction.feed import bad_feed
 from atc_advisor.prediction.predictor import all_paths
 from atc_advisor.prediction.routes import RouteMemory
 from atc_advisor.prediction.uncertainty import errors
 from atc_advisor.prediction.windows import Windows, cut, tuned_physics
 from atc_advisor.units import NM
 
-KEPT = ("20261218", "20261221")  # never used for anything but the exam
+KEPT = ("20260916", "20260917")  # never used for anything but the exam
 HOURS = ("04", "12", "20")
 MOST = 40_000  # examples of each hour
+TOGETHER = 900_000  # examples that fit in memory: with more days, fewer of each hour
+BAD = 0.05  # share of an hour with wrong clocks that is enough not to learn from it, as in the exam
 CACHE = ROOT / "data" / "chooser"
 
 
@@ -36,6 +40,7 @@ def examples_of(days):
     """Return the windows and the gaps of their paths, from the cache if they are there."""
     book, windows, gaps = None, [], []
     CACHE.mkdir(exist_ok=True)
+    most = min(MOST, TOGETHER // (len(days) * len(HOURS)))
     for day in days:
         for hour in HOURS:
             file = CACHE / f"{day}_{hour}.npz"
@@ -48,8 +53,13 @@ def examples_of(days):
                     print(f"book of {used}", flush=True)
                 _prepare(day, hour, book, file)
             saved = np.load(file)
-            windows.append(Windows(**{k: saved[k] for k in saved.files if k != "gaps"}))
-            gaps.append(saved["gaps"])
+            some = Windows(**{k: saved[k] for k in saved.files if k != "gaps"})
+            if bad_feed(some).mean() > BAD:
+                print(f"{day} {hour} UTC: wrong clocks, not used", flush=True)
+                continue
+            pick = np.sort(np.random.default_rng(2).permutation(len(some))[:most])
+            windows.append(some.pick(pick))
+            gaps.append(saved["gaps"][pick])
     del book
     gc.collect()
     together = Windows(**{k: np.concatenate([vars(w)[k] for w in windows]) for k in vars(windows[0])})
@@ -75,14 +85,17 @@ def main(days, name="chooser", hidden=128, epochs=15, judge=None):
     windows, gaps = examples_of(days)
     print(f"{len(windows)} examples of {len(np.unique(windows.group))} aircraft, {days}", flush=True)
     began = time.perf_counter()
-    fitted = fit_choosers(windows, gaps, hidden=int(hidden), epochs=int(epochs),
+    fitted = fit_choosers(windows, gaps, hidden=int(hidden), epochs=int(epochs), wind=load_winds(days, HOURS),
                           tell=lambda n, v: print(f"  {n}: {v:.4f}, {time.perf_counter() - began:.0f} s", flush=True))  # fmt: skip
     for level, predictor in fitted.items():
         torch.save(predictor, ROOT / "outputs" / f"{name}_{level * 100:.0f}.pt")
     print(f"Saved {name}_95.pt and {name}_99.pt", flush=True)
     if judge:
         del windows, gaps
-        report(fitted, *examples_of([judge]))
+        windows, gaps = examples_of([judge])
+        for name, wind in (("Without wind", None), ("With wind", load_winds([judge], HOURS))):
+            print(f"\n{name}. Day {judge}")
+            report({k: p.remember(None, None, wind) for k, p in fitted.items()}, windows, gaps)
 
 
 def report(fitted, windows, gaps):
