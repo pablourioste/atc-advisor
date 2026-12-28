@@ -26,6 +26,7 @@ from .point_mass import PointMassFlight, PointMassState
 AHEAD = 40.0  # s: to join the route again it aims at the point where the route will be after this time (assumed)
 LATE = 120.0  # s: more than any vector of the resolver can lose
 USUAL_WEIGHT = 0.75  # of the maximum take-off weight, the middle of `fleet.random_mass` (assumed)
+SLOWEST = 0.7  # of its normal minimum speed: near the stall, whatever the exact number is (assumed)
 STANDARD = "A320"  # for the types without a performance model
 
 
@@ -115,7 +116,12 @@ class PredictedFlight(PointMassFlight):
             speed = self.state.speed / math.hypot(*track)
             goal = _heading((track[0] * speed, track[1] * speed), self.wind(0, 0, 0))
             flight = replace(self, clock=here, target=replace(self.target, heading=goal))
+        if self.own_level:  # its altitude comes from the route: the model does not have to be able to climb it
+            level = replace(flight.state, vertical_rate=0.0)
+            flight = replace(flight, state=level, target=replace(flight.target, altitude=level.altitude))
         moved = PointMassFlight.advance(flight, dt).state
+        if not moved.speed > SLOWEST * self.type.speed_limits(moved.mass, moved.altitude)[0]:
+            raise ValueError(f"{self.id}: unable, it cannot hold its speed")
         clock = flight.clock + (0.0 if self.joining else dt)
         if self.on_route:
             if self.before is not None:  # the change of airspeed, seen as a change of ground speed

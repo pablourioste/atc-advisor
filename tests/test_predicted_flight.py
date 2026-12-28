@@ -1,6 +1,7 @@
 """Real aircraft in the resolver: they follow the predicted path until they get an order."""
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -111,6 +112,17 @@ def test_an_unknown_type_or_an_impossible_speed_is_said():
     assert not high.able
     with pytest.raises(ValueError):
         high.clear(Clearance(heading=1.0))
+
+
+def test_a_climb_that_the_model_cannot_do_does_not_break_it():
+    """Found on 27 December 2026: a slow aircraft of unknown type climbs to FL430, too high for the standard one."""
+    f = flight(speed=187.0, climb=7.0, altitude=33000 * FT, goal=43000 * FT, wind=(0.0, 0.0))
+    heavy = replace(f, state=replace(f.state, mass=f.type.max_mass))
+    for m in catalogue(heavy, S):
+        try:
+            assert np.isfinite(flown(heavy, m)[1]).all()
+        except ValueError as refusal:
+            assert "unable" in str(refusal)
 
 
 def test_the_nearest_point_of_a_route():
