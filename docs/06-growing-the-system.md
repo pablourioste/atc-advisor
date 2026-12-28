@@ -14,12 +14,13 @@ flowchart LR
     E --> O[Resolver<br/>ranked manoeuvres]
     O --> C[Controller loop<br/>looks again, corrects]
     C --> O
-    A -.next.-> O
+    A --> J[Join<br/>who is in the problem]
+    J --> O
     A --> U[Screen]
     C --> U
 ```
 
-Solid lines work. The dotted line is the next step.
+The screen does not show the proposals of the join yet.
 
 | Piece | File | Contract |
 |---|---|---|
@@ -40,6 +41,10 @@ Solid lines work. The dotted line is the next step.
 | The whole predictor | `prediction/predictor.py` | Network, then three corrections with the routes, then margins |
 | The same in one network | `prediction/chooser.py` | Sees every path and chooses among them. Same way of using it as `predictor.py` |
 | Wrong clocks in the data | `prediction/feed.py` | Marks the moments and widens the margins. Checked with `examples/feed_report.py` |
+| The wind ahead | `prediction/wind.py`, `prediction/wind_push.py` | Measured by other aircraft. A small network learns how much of its push is missing |
+| From the alert to the proposal | `joined.py` | `problem_of` then `propose`. Judged with `examples/join_report.py` |
+| An aircraft on its predicted route | `predicted_flight.py` | A `FlightModel` that follows the network until it gets an order |
+| The same flight, faster | `native.py`, `cpp/flight.cpp` | Same result as Python, or Python is used. `ATC_NATIVE=0` turns it off |
 | Exam of the predictor | `examples/final_exam.py` | New days only, limits written before. See below |
 
 ## The exam of the prediction
@@ -49,6 +54,16 @@ A network is joined to the resolver only after `examples/final_exam.py` says REA
 Recorded traffic cannot say if a red alert was right. In most of the "false" ones the pilot selected another altitude after the alert, so somebody may have solved that conflict. The exam therefore uses **shifted traffic** (`examples/shifted_traffic.py`): every aircraft keeps its real path, moved in time by a random multiple of 5 minutes. The pairs that meet were never separated by a controller, and what happens next is known.
 
 What the exam does not measure: the shifted aircraft do not avoid each other, real losses of 5 NM are too few to give a percentage, and all the days are from December 2026.
+
+## How the join is judged
+
+The aircraft of a red alert get a plan made with what the network **expects**. Then, in shifted traffic, everybody flies what it **really** flew, and the ones with an order fly the change of that order. The question is if separation is lost. So a plan has to survive the errors of the network:
+
+- It must hold with the whole 95 % margin of both aircraft. If no plan does, it tries 75, 50, 25 and 0 % of it, and the plan says which part it can take.
+- It must also hold with a pilot who needs 60 s. If no plan does, it says that it needs quick pilots.
+- The horizontal buffer of 1 NM is reduced only for two aircraft that are already inside it. The minimum never is.
+
+This is an estimate, not a proof: the effect of an order comes from the aircraft model, and only the next 5 minutes can be judged.
 
 ## What can be added, and where it plugs in
 

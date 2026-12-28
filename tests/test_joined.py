@@ -64,3 +64,27 @@ def test_alerts_with_an_aircraft_in_common_are_one_problem():
     alerts = alerts_of(windows, prediction)
     assert len(alerts) >= 2
     assert problem_of(alerts[0], alerts, windows, prediction).movers == {"A", "B", "E"}
+
+
+def with_margins(windows, prediction, sideways, up=0.0):
+    """The margins grow with the horizon, up to these values at 5 minutes."""
+    margins = np.zeros((len(windows), len(HORIZONS), 2))
+    margins[:] = (np.array(HORIZONS) / HORIZONS[-1])[None, :, None] * [sideways, up]
+    alerts = alerts_of(windows, prediction)
+    return propose(problem_of(alerts[0], alerts, windows, prediction, {"A": "A320", "B": "A320"}, margins=margins))
+
+
+def test_a_plan_leaves_room_for_the_errors_of_the_network():
+    windows, prediction = traffic(*CROSSING)
+    sure, unsure = (with_margins(windows, prediction, m).plans[0] for m in (0.0, 1.5 * NM))
+    assert sure.holds == unsure.holds == 1.0
+    # Both errors together at 5 minutes: 1.5 NM x sqrt(2). The nearest moment can be earlier, with a smaller margin.
+    assert unsure.closest > sure.closest or unsure.closest == math.inf
+    assert unsure.closest >= MINIMA.horizontal + SETTINGS.buffer
+
+
+def test_with_margins_too_large_it_says_which_part_of_them_the_plan_can_take():
+    windows, prediction = traffic(*CROSSING)
+    windows.altitude[:] = 36000 * FT
+    parts = [with_margins(windows, prediction, m, up=5000 * FT).plans[0].holds for m in (1 * NM, 60 * NM)]
+    assert parts[0] == 1.0 and (parts[1] is None or parts[1] < 1.0)
