@@ -12,7 +12,7 @@ decide. Three limits with shifted traffic (shifted_traffic.py) take its place. T
 and 22 December and before seeing any other day, so those two days are not an exam. The network must pass on two
 new days, 23 and 24 December.
 
-Run from the project folder:  python examples/final_exam.py <day> <hours, with commas> [minutes between instants]
+Run from the project folder:  python examples/final_exam.py <day> <hours, with commas> [minutes between instants] [name of the files]
 """
 
 import hashlib
@@ -41,12 +41,13 @@ WARNED = 0.98  # of the approaches below 10 NM, with 2 minutes or less left, mar
 TUNED = (15, 120)  # s that a turn and a climb go on, for the physics to beat: `tune_physics` on 10 December, 16 h
 
 
-def main(day, hours, every=5):
+def main(day, hours, every=5, name="predictor"):
+    every = int(every)
     days = sorted(f.name[7:15] for f in FOLDER.glob("routes_*.csv.gz"))
     book, used = book_of([d for d in days if d < day], day)
     predictors = {}
     for level in ("95", "99"):
-        file = ROOT / "outputs" / f"predictor_{level}.pt"
+        file = ROOT / "outputs" / f"{name}_{level}.pt"
         print(f"{file.name}: {hashlib.sha256(file.read_bytes()).hexdigest()[:12]}")
         predictors[level] = torch.load(file, weights_only=False)
     print(f"Exam {day}, book of {used}", flush=True)
@@ -132,4 +133,4 @@ def verdict(parts, total, shifted, aircraft):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2], *map(int, sys.argv[3:]))
+    main(sys.argv[1], sys.argv[2], *sys.argv[3:])
