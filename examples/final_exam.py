@@ -12,6 +12,11 @@ decide. Three limits with shifted traffic (shifted_traffic.py) take its place. T
 and 22 December and before seeing any other day, so those two days are not an exam. The network must pass on two
 new days, 23 and 24 December.
 
+Third version, 28 December 2026. The limits are the same. On 18 December, at 20 h, the clocks of the recording were
+wrong (prediction/feed.py), and the network failed. With wrong clocks the truth is wrong too, and nothing can be
+judged, so an hour that `bad_feed` marks before any prediction is replaced by the next one of SPARE, and the exam says it.
+The 18th stays as failed. The new exam days are 26 and 27 December, chosen before opening them.
+
 Run from the project folder:  python examples/final_exam.py <day> <hours, with commas> [minutes between instants] [name of the files]
 """
 
@@ -28,6 +33,7 @@ from shifted_traffic import count_shifted, shifted_tasks
 from train_predictor import motions, paired_gain
 
 from atc_advisor.alerts import RED, YELLOW
+from atc_advisor.prediction.feed import bad_feed
 from atc_advisor.prediction.routes import RouteMemory
 from atc_advisor.prediction.uncertainty import errors
 from atc_advisor.prediction.windows import HORIZONS, constant_velocity, cut, tuned_physics
@@ -41,6 +47,10 @@ WARNED = 0.98  # of the approaches below 10 NM, with 2 minutes or less left, mar
 TUNED = (15, 120)  # s that a turn and a climb go on, for the physics to beat: `tune_physics` on 10 December, 16 h
 
 
+SPARE = ("08", "16")  # hours that take the place of the ones with wrong clocks
+BAD = 0.05  # share of an hour with wrong clocks that is enough to replace it
+
+
 def main(day, hours, every=5, name="predictor"):
     every = int(every)
     days = sorted(f.name[7:15] for f in FOLDER.glob("routes_*.csv.gz"))
@@ -52,12 +62,20 @@ def main(day, hours, every=5, name="predictor"):
         predictors[level] = torch.load(file, weights_only=False)
     print(f"Exam {day}, book of {used}", flush=True)
     today, total, shifted, aircraft, parts = routes(day), {}, {}, 0, []
-    for hour in hours.split(","):
+    hours, spare = hours.split(","), list(SPARE)
+    for hour in hours:  # the list can grow
         tracks, names = load([FOLDER / f"traffic_{day}_{hour}.csv.gz"])
         windows = cut(tracks, names, every=1)
         times = np.unique(windows.now[:, 0])
         times = times[(times % (60 * every) == 0) & (times >= times[0] + 600)]
         windows = windows.pick(np.isin(windows.now[:, 0], times))
+        bad = bad_feed(windows).mean()
+        if bad > BAD:
+            print(f"{hour} UTC: NOT JUDGED, wrong clocks in {bad:.0%} of the examples", flush=True)
+            if not spare:
+                raise SystemExit("There are not enough good hours: no exam")
+            hours.append(spare.pop(0))
+            continue
         windows.number = flight_numbers(windows.group, today, windows.now[:, 0])
         memory = RouteMemory(tracks, names)
         answers = {k: p.remember(memory, book)(windows) for k, p in predictors.items()}

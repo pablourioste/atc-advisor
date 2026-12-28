@@ -22,6 +22,7 @@ import numpy as np
 import torch
 from torch import nn
 
+from .feed import more_margin
 from .model import MIRROR, MIRROR_OUT, N_EXTRA, TARGET_SCALE, inputs, start_from, up_to_selected
 from .predictor import SMALLEST, _calibrate, all_paths, share_leaving
 from .route_book import MAX_PATHS as OF_OTHER_DAYS
@@ -107,7 +108,9 @@ class ChoicePredictor:
     def with_paths(self, windows, paths):
         prediction, doubt = choose(self.net, windows, gaps_of(windows, paths))
         size = np.maximum(_size(self.margins, windows, doubt), SMALLEST)
-        return prediction, size * self.scale[share_leaving(prediction, paths), motion_now(windows)]
+        size = size * self.scale[share_leaving(prediction, paths), motion_now(windows)]
+        size[..., 0] += more_margin(windows)[:, None]  # 0, unless the clocks of the whole feed are wrong
+        return prediction, size
 
     def remember(self, memory, book=None):
         return replace(self, memory=memory, book=book)

@@ -39,6 +39,7 @@ Solid lines work. The dotted line is the next step.
 | Routes of other days | `prediction/route_book.py` | A home-made flight plan. Never uses the day that is predicted |
 | The whole predictor | `prediction/predictor.py` | Network, then three corrections with the routes, then margins |
 | The same in one network | `prediction/chooser.py` | Sees every path and chooses among them. Same way of using it as `predictor.py` |
+| Wrong clocks in the data | `prediction/feed.py` | Marks the moments and widens the margins. Checked with `examples/feed_report.py` |
 | Exam of the predictor | `examples/final_exam.py` | New days only, limits written before. See below |
 
 ## The exam of the prediction
