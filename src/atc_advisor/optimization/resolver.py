@@ -106,6 +106,7 @@ class _Option:
     delay: float = 0.0
     doubt: np.ndarray | None = None  # (times, 2): margin of the prediction, horizontal and vertical
     before: np.ndarray | None = None  # the path without this order
+    parts: dict = field(default_factory=dict, init=False, repr=False)  # see `_compatible`
     late: object = None  # the same manoeuvre started late, or a function that flies it if needed
 
     def starts(self):
@@ -172,6 +173,7 @@ def _advise(airspace, settings, orders, refused, movers):
             if option and all(_compatible(option, options[j][0], None, s) for j in fixed):
                 options[i].append(option)
 
+    @cache  # they are the same with any part of the margins
     def wakes(i, a, j, b):  # of two chosen options, if one of them is an order
         x, y = options[i][a], options[j][b]
         return _wakes(flights, i, x, j, y, s) if x.manoeuvre or y.manoeuvre else ()
@@ -395,17 +397,42 @@ def _is_wrong_level(altitude, track):
 
 
 def _compatible(a, b, buffer, s, times=None):
-    """True if both stay separated with any weight. It is conservative inside each step. `buffer` None: the usual one.
+    """True if both stay separated with any weight, and with the part `s.doubt` of the margins of their predictions.
 
-    Between two samples the relative path is treated as straight. The altitudes of all the
-    weights form a band, so the weights between the extremes are covered too.
+    `buffer` None: the usual one. Then the answer for every part is kept, because the search asks many times.
     """
-    if buffer is None:
-        buffer = _room(a, b, s) if s.own_room else s.buffer
-    distance, vertical = (v[: times and times - 1] for v in _separations(a, b, s.doubt))
-    minimum = s.minima.horizontal + buffer + MAX_RELATIVE_ACCELERATION * s.dt**2 / 8
-    lost = (distance < minimum) & (vertical < s.minima.vertical - VERTICAL_TOLERANCE)
-    return not lost.any()
+    if buffer is not None or times is not None:
+        return s.doubt <= _largest_part(a, b, buffer or 0.0, s, times)
+    known = a.parts.get(id(b))
+    if known is None:
+        known = a.parts[id(b)] = (_largest_part(a, b, _room(a, b, s) if s.own_room else s.buffer, s), b)  # b stays alive
+    return s.doubt <= known[0]
+
+
+def _largest_part(a, b, buffer, s, times=None):
+    """The part of the margins with which they still are separated: negative if not even without margins.
+
+    It is conservative inside each step. Between two samples the relative path is treated as straight. The altitudes
+    of all the weights form a band, so the weights between the extremes are covered too. Independent errors add as
+    squares.
+    """
+    distance, vertical = _separations(a, b)
+    left = distance - (s.minima.horizontal + buffer + MAX_RELATIVE_ACCELERATION * s.dt**2 / 8)
+    above = vertical - (s.minima.vertical - VERTICAL_TOLERANCE)
+    if a.doubt is None and b.doubt is None:
+        sideways, up = _part(left, 0.0), _part(above, 0.0)
+    else:
+        both = np.sqrt(sum(o.doubt**2 for o in (a, b) if o.doubt is not None))
+        sideways, up = _part(left, np.maximum(both[:-1, 0], both[1:, 0])), _part(above, both[:, 1])
+    # In each step one of the two separations is enough.
+    enough = np.maximum(sideways, np.minimum(up[:-1], up[1:]))
+    return enough[: times and times - 1].min()
+
+
+def _part(left, margin):
+    """How many times the margin fits in what is left."""
+    none = np.where(left >= 0, np.inf, -np.inf)
+    return np.where(margin > 0, left / np.where(margin > 0, margin, 1.0), none)
 
 
 def _room(a, b, s):
@@ -419,24 +446,16 @@ def _room(a, b, s):
     return min(max(float(nearest), 0.0), s.buffer)
 
 
-def _separations(a, b, part=0.0):
-    """Smallest horizontal and vertical distance in each step, for the worst weights.
-
-    They are reduced by a `part` of the margins of both predictions. Independent errors add as squares.
-    """
+def _separations(a, b):
+    """Smallest horizontal distance in each step, and vertical one at each moment, for the worst weights."""
     gap = (b.path - a.path)[:, :2]
-    start, move = gap[:-1], np.diff(gap, axis=0)
+    start, move = gap[:-1], gap[1:] - gap[:-1]
     speed_sq = np.einsum("ij,ij->i", move, move)
     t = np.clip(-np.einsum("ij,ij->i", start, move) / np.maximum(speed_sq, 1e-12), 0, 1)
-    distance = np.linalg.norm(start + t[:, None] * move, axis=1)
+    nearest = start + t[:, None] * move
+    distance = np.sqrt(np.einsum("ij,ij->i", nearest, nearest))
     radius = a.radius + b.radius
-    distance -= np.maximum(radius[:-1], radius[1:])
-    vertical = np.maximum(a.low - b.high, b.low - a.high)
-    if part and (a.doubt is not None or b.doubt is not None):
-        both = part * np.sqrt(sum(o.doubt**2 for o in (a, b) if o.doubt is not None))
-        distance -= np.maximum(both[:-1, 0], both[1:, 0])
-        vertical = vertical - both[:, 1]
-    return np.maximum(distance, 0.0), np.maximum(np.minimum(vertical[:-1], vertical[1:]), 0.0)
+    return distance - np.maximum(radius[:-1], radius[1:]), np.maximum(a.low - b.high, b.low - a.high)
 
 
 def _always_compatible(a, b, s):
@@ -577,7 +596,8 @@ def _shortfall(a, b, s):
 
     0 is separated and 1 is a collision. At each moment the better of the two separations counts.
     """
-    distance, vertical = _separations(a, b)
+    distance, height = _separations(a, b)
+    distance, vertical = np.maximum(distance, 0.0), np.maximum(np.minimum(height[:-1], height[1:]), 0.0)
     ratio = np.maximum(distance / s.minima.horizontal, vertical / (s.minima.vertical - VERTICAL_TOLERANCE))
     k = int(ratio.argmin())
     return max(0.0, 1.0 - float(ratio[k])), s.dt * float((ratio < 1).sum()), float(distance[k]), float(vertical[k])
