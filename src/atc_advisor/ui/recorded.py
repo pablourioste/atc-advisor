@@ -8,7 +8,8 @@ import math
 
 import numpy as np
 
-from ..alerts import _plane, find_alerts
+from ..alerts import RED, _plane, find_alerts
+from ..prediction.feed import bad_feed
 from ..prediction.windows import HORIZONS, N_PAST, STEP, cut, to_latlon
 from ..rules import EN_ROUTE, Minima
 from ..units import FT
@@ -18,19 +19,84 @@ VERTICAL = 900 * FT  # 1000 ft less the error of the data: ADS-B altitudes come 
 MINIMA = Minima(EN_ROUTE.horizontal, VERTICAL)
 
 
+def offers(advice):
+    """What can be shown: the plans or, if there are none, the least bad one."""
+    return advice.plans or ([advice.least_bad] if advice.least_bad else [])
+
+
 class Recorded:
-    def __init__(self, tracks, names, predictors, types=None, numbers=None):
+    def __init__(self, tracks, names, predictors, types=None, numbers=None, winds=None):
         """`predictors` is {label: Predictor}. They must share the network and the memory.
 
-        `numbers(names, time)` returns the flight number of each aircraft at that time, or "".
+        `numbers(names, time)` returns the flight number of each aircraft at that time, or "". `winds` is a
+        `WindMemory`, for the proposals and for the predictors that use it.
         """
+        self.winds = winds
         self.numbers = numbers
         self.tracks, self.names, self.predictors, self.types = tracks, names, predictors, types or {}
+        self.last = None, None
         self.start = min(t[0, 0] for t in tracks)
         self.end = max(t[-1, 0] for t in tracks)
 
     def moment(self, time):
         """Return (aircraft, {label: alerts}) at a time that is a multiple of STEP."""
+        names, pieces, unwatched, windows, answers = self._watch(time)
+        if not pieces:
+            return unwatched, {label: [] for label in self.predictors}
+        alerts = {label: [self._judged(a, time) for a in find_alerts(windows, *answer, MINIMA)] for label, answer in answers.items()}
+        prediction = next(reversed(answers.values()))[0]
+        lat, lon = to_latlon(prediction[:, :, :2], windows.now)
+        watched = [
+            self._aircraft(name, piece[N_PAST - 1], np.column_stack([lat[n], lon[n]]))
+            | {"number": "" if windows.number is None else str(windows.number[n])}
+            for n, (name, piece) in enumerate(zip(names, pieces))
+        ]
+        return watched + unwatched, alerts
+
+    def wrong_clocks(self, time):
+        """True if the positions of that moment cannot be trusted (see prediction/feed.py)."""
+        *_, windows, _ = self._watch(time)
+        return windows is not None and bool(bad_feed(windows).any())
+
+    def proposal(self, time, a, b, margins="95"):
+        """The resolver, for the red alert between `a` and `b`: (advice, {id: path of each plan}), or None without alert.
+
+        Each path is (latitude, longitude) every 10 s, one dictionary for each plan of `offers`.
+        """
+        from ..joined import SETTINGS, problem_of, propose  # needs openap: the rest of the screen does not
+        from ..optimization.resolver import fly
+
+        *_, windows, answers = self._watch(time)
+        prediction, margin = answers[margins]
+        alerts = find_alerts(windows, prediction, margin, MINIMA)
+        chosen = [x for x in alerts if x.level == RED and {x.a, x.b} == {a, b}]
+        if not chosen:
+            return None
+        found = {}
+        if self.winds is not None:
+            blowing = self.winds.at(windows.now[:, 0], windows.now[:, 1], windows.now[:, 2], windows.altitude)
+            found = {n: w for n, w in zip(windows.group, blowing) if np.isfinite(w).all()}
+        problem = problem_of(chosen[0], alerts, windows, prediction, self.types, found, margin)
+        advice, s = propose(problem), SETTINGS
+        origin, paths = np.array([[0.0, *problem.centre, 0.0]]), []
+        for plan in offers(advice):
+            flown = {}
+            for name, order in plan.manoeuvres.items():
+                flight = problem.airspace.flights[name]
+                back = tuple(fly(flight, None, None, s.horizon, 1.0, 0.0)[round(s.look_ahead)])
+                east, north = fly(flight, order, back, s.horizon, 1.0, s.reaction)[:: int(STEP), :2].T
+                lat, lon = to_latlon(np.column_stack([north, east])[None], origin)
+                flown[name] = np.column_stack([lat[0], lon[0]])
+            paths.append(flown)
+        return advice, paths
+
+    def _watch(self, time):
+        """(names, last rows, aircraft that are too new, windows, {label: (prediction, margins)}). Keeps the last one."""
+        if self.last[0] != time:
+            self.last = time, self._predict(time)
+        return self.last[1]
+
+    def _predict(self, time):
         pieces, names, unwatched = [], [], []
         for track, name in zip(self.tracks, self.names):
             i = round((time - track[0, 0]) / STEP)
@@ -44,20 +110,11 @@ class Recorded:
             pieces.append(np.vstack([track[i - N_PAST + 1 : i + 1], hidden]))
             names.append(name)
         if not pieces:
-            return unwatched, {label: [] for label in self.predictors}
-        windows, alerts = cut(pieces, names, every=1), {}
+            return names, pieces, unwatched, None, {}
+        windows = cut(pieces, names, every=1)
         if self.numbers:
             windows.number = self.numbers(names, time)
-        for label, predictor in self.predictors.items():
-            prediction, margins = predictor(windows)
-            alerts[label] = [self._judged(a, time) for a in find_alerts(windows, prediction, margins, MINIMA)]
-        lat, lon = to_latlon(prediction[:, :, :2], windows.now)
-        watched = [
-            self._aircraft(name, piece[N_PAST - 1], np.column_stack([lat[n], lon[n]]))
-            | {"number": "" if windows.number is None else str(windows.number[n])}
-            for n, (name, piece) in enumerate(zip(names, pieces))
-        ]
-        return watched + unwatched, alerts
+        return names, pieces, unwatched, windows, {k: p(windows) for k, p in self.predictors.items()}
 
     def _aircraft(self, name, row, path):
         return {"id": name, "type": self.types.get(name, ""), "row": row, "path": path}

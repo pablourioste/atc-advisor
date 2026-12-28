@@ -1,8 +1,8 @@
 """A simple screen to see the system working. It opens in the browser, only on this computer.
 
 Simulation:       invented traffic. The optimizer proposes, you accept or reject.
-Recorded traffic: real aircraft over Iberia. The network gives red and yellow alerts, and the
-                  recording says what really happened afterwards.
+Recorded traffic: real aircraft over Iberia. The network gives red and yellow alerts, the resolver
+                  proposes what to do with the red ones, and the recording says what really happened.
 
 Run from the project folder:  python examples/screen.py [port]
 Close it with Ctrl+C.
@@ -24,14 +24,15 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 
 from atc_advisor import scenarios
-from atc_advisor.optimization.resolver import Settings
+from atc_advisor.optimization.resolver import LESS_ROOM, Settings
 from atc_advisor.ui.simulation import Simulation
 from atc_advisor.units import FT, KT, NM
 
 ROOT = Path(__file__).parents[1]
 DURATION = 1200  # s of a simulation
-RECORDING = ROOT / "data" / "adsblol" / "traffic_20261215_12.csv.gz"
-ROUTES = "routes_20261215.csv.gz"  # of the day of the recording: only to know the flight numbers
+RECORDING = ROOT / "data" / "adsblol" / "traffic_20261227_12.csv.gz"  # the network never trained with this day
+WINDS = RECORDING.with_name("wind_20261227.csv.gz")
+ROUTES = "routes_20261227.csv.gz"  # of the day of the recording: only to know the flight numbers
 REGION = (35, 45, -11, 6)  # south, north, west, east [deg]
 WARM_UP = 1200  # s of the recording that only feed the memory of routes
 
@@ -228,6 +229,7 @@ class Recording:
 
     def __init__(self):
         self.lock, self.recorded, self.done = threading.Lock(), None, {}
+        self.advised = {}  # {(moment, a, b): proposal}
 
     def _load(self):
         import pandas as pd
@@ -235,9 +237,10 @@ class Recording:
         from real_traffic_report import load
 
         from atc_advisor.prediction.routes import RouteMemory
+        from atc_advisor.prediction.wind import from_table
         from atc_advisor.ui.recorded import Recorded
 
-        models = {level: ROOT / "outputs" / f"predictor_{level}.pt" for level in ("95", "99")}
+        models = {level: ROOT / "outputs" / "approved_20261228" / f"chooser_{level}.pt" for level in ("95", "99")}
         missing = [str(p.relative_to(ROOT)) for p in (RECORDING, *models.values()) if not p.exists()]
         if missing:
             raise FileNotFoundError(f"missing files: {', '.join(missing)}")
@@ -247,10 +250,15 @@ class Recording:
         tracks, names = load([io.StringIO(data.to_csv(index=False))])
         memory = RouteMemory(tracks, names)
         numbers, book = self._routes()
+        wind = None
+        if WINDS.exists():
+            table = pd.read_csv(WINDS)
+            near = table.lat.between(south - 2, north + 2) & table.lon.between(west - 2, east + 2)
+            wind = from_table(table[near & table.time.between(data.time.min() - 5400, data.time.max())])
         # Our own files: loading a model from somebody else this way would not be safe.
-        predictors = {k: torch.load(p, weights_only=False).remember(memory, book) for k, p in models.items()}
+        predictors = {k: torch.load(p, weights_only=False).remember(memory, book, wind) for k, p in models.items()}
         types = {str(i): t for i, t in zip(data.id, data.type) if isinstance(t, str)}
-        self.recorded = Recorded(tracks, names, predictors, types, numbers)
+        self.recorded = Recorded(tracks, names, predictors, types, numbers, wind)
         self.first = math.ceil((self.recorded.start + WARM_UP) / 10) * 10
         self.last = int(self.recorded.end // 10) * 10 - 300  # the end is needed to judge the alerts
 
@@ -267,9 +275,9 @@ class Recording:
                 continue
             small = file.with_name(f"screen_{file.name}")  # the first time takes a minute: keep the result
             if not small.exists():
-                table = pd.read_csv(file, dtype={"flight": str, "id": str}, keep_default_na=False)
-                inside = table.lat.between(south - 1, north + 1) & table.lon.between(west - 1, east + 1)
-                table[inside].to_csv(small, index=False)
+                parts = pd.read_csv(file, dtype={"flight": str, "id": str}, keep_default_na=False, chunksize=1_000_000)
+                near = [t[t.lat.between(south - 1, north + 1) & t.lon.between(west - 1, east + 1)] for t in parts]
+                pd.concat(near).to_csv(small, index=False)
             tables[file.name] = pd.read_csv(small, dtype={"flight": str, "id": str}, keep_default_na=False)
         if len(tables) < 2 or ROUTES not in tables:
             raise FileNotFoundError(f"missing files: {ROUTES} and the ones of some day before (examples/import_routes.py)")
@@ -289,10 +297,34 @@ class Recording:
                 self.done[when] = self._pack(when)
             return self.done[when]
 
+    def proposal(self, seconds, a, b):
+        """What the resolver proposes for a red alert that is on the screen."""
+        from atc_advisor.ui.recorded import offers
+
+        with self.lock:
+            if self.recorded is None:
+                self._load()
+            when = min(self.first + 10 * round(seconds / 10), self.last)
+            if (when, a, b) not in self.advised:
+                self.advised[when, a, b] = self.recorded.proposal(when, a, b)
+            found = self.advised[when, a, b]
+        if found is None:
+            return {"message": "Ya no hay alerta roja entre estos dos", "offers": []}
+        advice, paths = found
+        degrees = lambda line: [[round(math.degrees(v), 4) for v in p] for p in line]  # noqa: E731
+        return {
+            "message": "" if advice.plans or advice.least_bad else "No encuentra ninguna maniobra que ayude: decide el controlador",
+            "offers": [
+                offer(p, {}, bool(advice.plans)) | {"holds": p.holds, "less": LESS_ROOM in p.reason, "paths": {i: degrees(q) for i, q in lines.items()}}
+                for p, lines in zip(offers(advice), paths)
+            ],
+        }  # fmt: skip
+
     def _pack(self, when):
         aircraft, alerts = self.recorded.moment(when)
         degrees = lambda values: [round(math.degrees(v), 4) for v in values]  # noqa: E731
         return {
+            "badClocks": self.recorded.wrong_clocks(when),
             "seconds": when - self.first, "length": self.last - self.first,
             "clock": time.strftime("%d/%m/%Y %H:%M:%S UTC", time.gmtime(when)),
             "aircraft": [
@@ -340,6 +372,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(lambda: self.server.player.state(int(query.get("version", -1))))
         if url.path == "/recorded":
             return self._json(lambda: self.server.recording.moment(float(query.get("seconds", 0))))
+        if url.path == "/proposal":
+            return self._json(lambda: self.server.recording.proposal(float(query["seconds"]), query["a"], query["b"]))
         self.send_error(404)
 
     def do_POST(self):

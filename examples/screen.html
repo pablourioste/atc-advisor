@@ -68,7 +68,7 @@ const $ = id => document.getElementById(id), css = n => getComputedStyle(documen
 const C = Object.fromEntries(["bg","line","ink","soft","plane","red","yellow","green"].map(n => [n, css("--" + n)]));
 const CITIES = [["Barcelona",41.39,2.17],["Madrid",40.42,-3.70],["Lisboa",38.72,-9.14],["Valencia",39.47,-0.38],["Sevilla",37.39,-5.98],
   ["Bilbao",43.26,-2.93],["Palma",39.57,2.65],["Oporto",41.15,-8.61],["Toulouse",43.60,1.44],["Marsella",43.30,5.37],["Málaga",36.72,-4.42],["A Coruña",43.37,-8.40]];
-let real = false, sim = null, extra = {paths:{}, conflicts:[], offers:[], wakes:[]}, known = -1, moment = null, chosen = 0, picked = null;
+let real = false, sim = null, extra = {paths:{}, conflicts:[], offers:[], wakes:[]}, known = -1, moment = null, chosen = 0, picked = null, plan = null;  // plan: the proposal for the picked alert
 let realPlaying = false, realAt = 0, busy = false, view = null, hover = null, failure = "";
 
 // --- Map ---
@@ -106,6 +106,7 @@ function draw() {
   for (const a of all) {
     if (!real) { path(a.trail, "#56646e", 1.5); path(extra.paths[a.id], "#4b7f98", 1.5, [2, 5]); if (offer && offer.paths[a.id]) path(offer.paths[a.id], C.green, 2.5, [8, 5]); }
     else if (a.path && (a.id === hover || (picked && picked.includes(a.id)))) path([[a.x, a.y], ...a.path.map(p => flat(...p))], C.plane, 2, [4, 4]);
+    const best = real && planNow() && plan.offers && plan.offers[chosen]; if (best && best.paths[a.id]) path(best.paths[a.id].map(p => flat(...p)), C.green, 2.5, [8, 5]);
   }
   for (const labels of [true, false]) for (const a of all) {  // the labels first: they must not hide an aircraft
     const [x, y] = px([a.x, a.y]), level = state[a.id], color = level ? C[level] : C.plane, big = !real || level || a.id === hover;
@@ -170,6 +171,24 @@ function showSim() {
   lastLog = put("log", s.log.slice().reverse().map(e => `<div>${clock(e.time)} · ${clean(e.text)}</div>`).join("") || "Nada todavía.", lastLog);
 }
 const shownAlerts = () => moment ? moment.alerts[$("margin").value] : [];
+const planNow = () => plan && moment && picked && plan.seconds === moment.seconds && plan.a === picked[0] && plan.b === picked[1];
+function proposal(a) {  // inside the card of the picked red alert
+  if (a.level !== "red" || !picked || picked[0] !== a.a || picked[1] !== a.b) return "";
+  if (!planNow()) return '<div class="row"><button class="yes" data-advise="1">¿Qué propones?</button></div>';
+  if (plan.failure) return `<div class="bad">No se ha podido calcular: ${clean(plan.failure)}</div>`;
+  if (!plan.offers) return '<div class="warn">Calculando…</div>';
+  if (!plan.offers.length) return `<div class="bad"><b>${clean(plan.message)}</b></div>`;
+  return plan.offers.map((o, n) => `<div class="card pick ${n === chosen ? "on" : ""}" data-real="${n}">` + (o.safe ? "" : '<div class="bad"><b>NO ES SEGURA: es la menos mala</b></div>') +
+    o.orders.map(m => `<div><b>${nameOf(m.id)}</b>: ${clean(m.text)}</div>`).join("") +
+    `<div class="soft">Quedan a ${o.closest === null ? "1000 ft o más en altura" : o.closest.toFixed(1) + " NM como mínimo"} si la red acierta` +
+    (o.holds ? `, y aguanta el ${Math.round(100 * o.holds)} % de su margen de error` : "") + "</div>" + (o.safe && !o.holds ? '<div class="warn">▲ Va justa: no aguanta los errores de la red</div>' : "") +
+    (o.less ? '<div class="warn">▲ Ya estaban cerca del mínimo: menos colchón del normal</div>' : "") + (o.quick ? '<div class="warn">▲ Solo vale si el piloto reacciona rápido</div>' : "") + "</div>").join("");
+}
+async function advise() {
+  const mine = plan = {seconds:moment.seconds, a:picked[0], b:picked[1]}; chosen = 0; realPlaying = false; show();
+  try { Object.assign(mine, await ask(`/proposal?seconds=${mine.seconds}&a=${encodeURIComponent(mine.a)}&b=${encodeURIComponent(mine.b)}`)); } catch (e) { mine.failure = e.message; }
+  show();
+}
 const nameOf = i => { const a = moment.aircraft.find(p => p.id === i); return clean(a && a.number || i); };
 const isNow = a => a.now.distance < 5 && a.now.height < 900;
 function outcome(a) {
@@ -185,9 +204,10 @@ function showReal() {
   $("clock").textContent = moment.clock; $("when").max = moment.length; if (document.activeElement !== $("when") || realPlaying) $("when").value = moment.seconds;
   const alerts = shownAlerts(), red = alerts.filter(a => a.level === "red"), blind = moment.aircraft.filter(a => !a.path).length;
   status(`${moment.aircraft.length} aviones, ${red.length} ${red.length === 1 ? "roja" : "rojas"} y ${alerts.length - red.length} amarillas${blind ? `. ${blind} recién llegados aún sin vigilar` : ""}`, red.length ? "red" : alerts.length ? "yellow" : "");
+  if (moment.badClocks) status("DATOS MALOS: los relojes de las posiciones van mal. No te fíes de las alertas", "red");
   const card = a => `<div class="card pick ${a.level} ${picked && picked[0] === a.a && picked[1] === a.b ? "on" : ""}" data-pair="${clean(a.a)}|${clean(a.b)}"><span class="tag">${a.level === "red" ? "● ROJA" : "▲ AMARILLA"}</span> ${nameOf(a.a)} y ${nameOf(a.b)}<br>` +
     (isNow(a) ? "Ya están por debajo de los mínimos" : a.level === "red" ? `La red espera que se pierda la separación en ${clock(a.start)}` : `Podría perderse en ${clock(a.start)}`) +
-    `<br><span class="soft">Ahora: ${a.now.distance.toFixed(1)} NM y ${Math.round(a.now.height)} ft<br>Los 5 min siguientes: ${outcome(a)}</span></div>`;
+    `<br><span class="soft">Ahora: ${a.now.distance.toFixed(1)} NM y ${Math.round(a.now.height)} ft<br>Los 5 min siguientes: ${outcome(a)}</span>${proposal(a)}</div>`;
   lastList = put("list", "<h2>Alertas</h2>" + (alerts.map(card).join("") || "<p>Ninguna.</p>") +
     '<p class="soft">Sin tierra ni sectores, solo aviones por encima de 7500 m. La red sabe por dónde fueron otros vuelos los días anteriores, pero no ve los planes de vuelo ni las órdenes del controlador real: muchas alertas no llegan a nada porque alguien ya lo tenía previsto.</p>', lastList);
 }
@@ -243,6 +263,8 @@ $("play").onclick = () => { if (real) { realPlaying = !realPlaying; show(); } el
 $("when").oninput = e => { realAt = +e.target.value; getMoment(); }; $("margin").onchange = show;
 $("list").onclick = e => {
   const b = e.target.closest("[data-do]"), card = e.target.closest("[data-pick]"), pair = e.target.closest("[data-pair]");
+  const mine = e.target.closest("[data-real]"); if (e.target.closest("[data-advise]")) return advise();
+  if (mine) { chosen = +mine.dataset.real; return show(); }
   if (b) return tell({do:b.dataset.do, value:+b.dataset.n || 0});
   if (card) { chosen = +card.dataset.pick; show(); }
   if (pair) { picked = pair.dataset.pair.split("|"); const p = planes().filter(a => picked.includes(a.id));

@@ -61,3 +61,20 @@ def test_new_and_leaving_aircraft():
     paths = {a["id"]: a["path"] for a in aircraft}
     assert paths["T1"] is None and paths["T2"] is not None  # one is not watched yet, the other still is
     assert not any(a["really"]["complete"] for a in alerts["x"] if "T2" in (a["alert"].a, a["alert"].b))
+
+
+def test_a_red_alert_gets_a_proposal_that_starts_where_the_aircraft_is():
+    pytest.importorskip("openap")
+    level = 35000 * FT
+    traffic = recorded(track(0, level, EAST), track(150_000, level, WEST))
+    traffic.predictors["95"] = straight
+    advice, paths = traffic.proposal(100, "T0", "T1")
+    assert advice.plans and len(paths) == len(advice.plans)
+    for plan, flown in zip(advice.plans, paths):
+        assert set(flown) == set(plan.manoeuvres)
+        for name, line in flown.items():
+            row = traffic.tracks[int(name[1])][10]
+            assert np.linalg.norm(line[0] - row[1:3]) * EARTH < 50
+            assert np.linalg.norm(line[1] - row[1:3]) * EARTH == pytest.approx(2300, rel=0.02)
+    assert traffic.proposal(100, "T0", "T9") is None
+    assert not traffic.wrong_clocks(100)
