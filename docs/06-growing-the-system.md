@@ -35,14 +35,26 @@ Solid lines work. The dotted line is the next step.
 | Closed loop | `controller.py` | `update(time, flights)` returns the new orders. With a person: `look`, then `accept` |
 | Fleet | `fleet.py`, `performance.py` | 36 types. Checked with `examples/fleet_validation.py` |
 | Screen | `ui/`, `examples/screen.py` | `Simulation` and `Recorded` have no graphics, so another screen can use them |
-| Earlier aircraft on the route | `prediction/routes.py` | Same tracks as the recordings. **On trial**: see `examples/routes_report.py` |
+| Earlier aircraft on the route | `prediction/routes.py` | Same tracks as the recordings |
+| Routes of other days | `prediction/route_book.py` | A home-made flight plan. Never uses the day that is predicted |
+| The whole predictor | `prediction/predictor.py` | Network, then three corrections with the routes, then margins |
+| The same in one network | `prediction/chooser.py` | Sees every path and chooses among them. Same way of using it as `predictor.py` |
+| Exam of the predictor | `examples/final_exam.py` | New days only, limits written before. See below |
+
+## The exam of the prediction
+
+A network is joined to the resolver only after `examples/final_exam.py` says READY on two days that nobody has used for anything. Each day is an exam once: a day that has shown a mistake, or has helped to choose something, is then used only for training.
+
+Recorded traffic cannot say if a red alert was right. In most of the "false" ones the pilot selected another altitude after the alert, so somebody may have solved that conflict. The exam therefore uses **shifted traffic** (`examples/shifted_traffic.py`): every aircraft keeps its real path, moved in time by a random multiple of 5 minutes. The pairs that meet were never separated by a controller, and what happens next is known.
+
+What the exam does not measure: the shifted aircraft do not avoid each other, real losses of 5 NM are too few to give a percentage, and all the days are from December 2026.
 
 ## What can be added, and where it plugs in
 
 | Future piece | Plugs into | What is really missing |
 |---|---|---|
 | Another aircraft type | `aircraft_type("B738")` | Check it against real flights |
-| Flight plans and waypoints | Input of the prediction; route of the resolver | A source of plans. The largest error today is a turn that has not started |
+| Flight plans and waypoints | Input of the prediction; route of the resolver | A source of real plans: today they are guessed from other days. The largest error is still a turn that has not started |
 | Approach and landing | `FlightModel`, `Minima` | Flaps and gear, engine model below FL100, runway, wake turbulence **that depends on the pair**, sequencing |
 | Take-off and climb | `FlightModel` | The same low-altitude model |
 | Several sectors | A layer above the airspace | Hand-over between controllers |

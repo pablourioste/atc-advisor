@@ -42,6 +42,11 @@ Checked on 2026-12-19. "Not opened" means that the link came from a search resul
 - [EASA AI Concept Paper Issue 2](https://www.easa.europa.eu/en/document-library/general-publications/easa-artificial-intelligence-concept-paper-issue-2)
 - [AVweb on the FAA SMART expansion](https://avweb.com/aviation-news/faa-expands-ai-assisted-traffic-management/) and [on lawmakers' questions](https://avweb.com/aviation-news/lawmakers-question-faa-nationwide-ai-use/)
 
+## Judging conflict alerts
+
+- Paglione (FAA), Oaks, Ryan (General Dynamics), [Methodology for Evaluating and Regression Testing a Conflict Probe](https://zenodo.org/record/1267231/files/article.pdf). Read. Source of the shifted traffic of `examples/shifted_traffic.py`. A possible false alert that ends because of a clearance is left out of the count (p. 7).
+- Bilimoria (NASA), Paglione (FAA), Lee (UC Santa Cruz), [Performance Analysis of a Conflict Probe Utilizing Only State Vector Information](https://icas.org/ICAS_ARCHIVE/ICAS2004/PAPERS/216.PDF), ICAS 2004. Read. Also shifts the traffic in time, and only shows an alert after it is stable for 3 cycles. Tried here: it lost detections, so it is not used.
+
 ## Wake turbulence in cruise
 
 - [EASA SIB 2017-10R1](https://ad.easa.europa.eu/ad/2017-10R1), 2 September 2021. Read. A wake typically lasts 2-3 min and sinks at about 400 ft/min; it can be met up to 25 NM behind, the most significant ones within 15 NM. PANS-ATM has no specific horizontal wake minima en route. The lower the crossing angle, the higher the effect.
