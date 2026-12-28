@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from atc_advisor.prediction.wind_push import WindPush, fit_push, pushes
+from atc_advisor.prediction.wind_push import MOST, WindPush, fit_push, pushes
 from atc_advisor.prediction.windows import HORIZONS, Windows
 
 T = np.array(HORIZONS, float)
@@ -75,3 +75,11 @@ def test_it_learns_how_much_of_the_push_is_missing():
     net = fit_push(w, predicted, wind, w, predicted, epochs=15)
     before, after = (np.abs(p - w.future)[..., 0].mean() for p in (predicted, net.correct(w, predicted, wind)))
     assert after < 0.35 * before
+
+
+def test_a_wrong_wind_cannot_move_an_aircraft_far():
+    w = cruise(2, track=np.pi / 2)
+    net = WindPush()
+    net.net[-1].bias.data[:] = 5.0  # a network that makes the push much larger
+    moved = net.correct(w, w.future, Wind(lambda t, lat, lon, z: (2.0 * t, 0.0))) - w.future
+    assert np.allclose(moved[..., 0], MOST * T)

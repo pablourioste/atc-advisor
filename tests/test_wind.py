@@ -1,6 +1,6 @@
 import numpy as np
 
-from atc_advisor.prediction.wind import WindMemory
+from atc_advisor.prediction.wind import WindMemory, _median, plausible
 
 
 def memory(n=4000, seed=0):
@@ -30,3 +30,24 @@ def test_it_never_uses_the_future():
 
 def test_nobody_near_is_nan():
     assert np.isnan(memory().at(np.array([3600.0]), np.array([0.0]), np.array([1.0]), np.array([1e4]))).all()
+
+
+def test_a_few_wrong_measurements_do_not_move_it():
+    m = memory()
+    wrong = np.random.default_rng(1).random(len(m.time)) < 0.1
+    m.wind[wrong] = 120.0, -120.0
+    lat, alt = np.array([0.81, 0.82, 0.83]), np.array([10000.0, 10500.0, 11000.0])
+    found = m.at(np.full(3, 3600.0), lat, np.full(3, 0.02), alt)
+    assert np.abs(found - np.column_stack(truth(lat, alt))).max() < 3.0
+
+
+def test_the_weighted_median():
+    values = np.array([[1.0, 3.0, 2.0, 77.0], [5.0, 1.0, 9.0, 0.0], [4.0, 8.0, 0.0, 0.0]])
+    weight = np.array([[1.0, 1.0, 1.0, 0.0], [10.0, 1.0, 1.0, 0.0], [0.0, 2.0, 0.0, 0.0]])
+    assert np.allclose(_median(values, weight), [2.0, 5.0, 8.0])
+    assert np.allclose(_median(np.array([[1.0, 3.0]]), np.ones((1, 2))), 2.0)  # between the two
+
+
+def test_impossible_temperatures_and_missing_mach_are_rejected():
+    # At 11 km the sound goes at 295 m/s: Mach 0.8 is 236 m/s.
+    assert plausible([11000.0] * 4, [236.0, 236.0, 236.0, 236.0], [0.8, np.nan, 0.6, 0.0]).tolist() == [True, False, False, False]

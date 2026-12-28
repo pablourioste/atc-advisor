@@ -8,7 +8,8 @@ direction d of its path. From now on it changes for two reasons:
 
 A wind from the side does not move it away from its path: the pilot corrects the heading. The predicted path comes
 partly from aircraft that flew there with a similar wind, so a small network learns, from the last minute, how much of
-each push is still missing. It can only multiply the push: without wind, or before training, nothing changes.
+each push is still missing. It can only multiply the push: without wind, or before training, nothing changes. What it
+adds has a limit: with a wrong wind, on 15 September, a network without it moved an aircraft 1100 km.
 """
 
 import numpy as np
@@ -19,6 +20,7 @@ from .model import MIRROR, N_EXTRA, inputs
 from .windows import HORIZONS, N_PAST, to_latlon
 
 H = len(HORIZONS)
+MOST = 30.0  # m/s: the wind never moves a prediction faster than this (assumed: 99.9 % of the good ones are below 9)
 
 
 def pushes(windows, prediction, wind):
@@ -58,7 +60,8 @@ class WindPush(nn.Module):
     def forward(self, past, extra, push):
         """Kilometres to add along the path. `push` is in kilometres too."""
         part = sum(self.net(torch.cat([p.flatten(1), extra, push.flatten(1)], dim=1)) for p in (past, past * MIRROR)) / 2
-        return (part.reshape(push.shape) * push).sum(dim=-1)
+        limit = MOST * torch.tensor(HORIZONS, dtype=push.dtype) / 1000
+        return torch.clamp((part.reshape(push.shape) * push).sum(dim=-1), -limit, limit)
 
     def correct(self, windows, prediction, wind):
         """Return the prediction (examples, horizons, 3) with the push of the wind."""

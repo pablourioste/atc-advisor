@@ -55,7 +55,7 @@ def load_winds(days, hours):
         if not file.exists():
             print(f"{day}: no winds")
             continue
-        table = pd.read_csv(file, usecols=COLUMNS[1:7])
+        table = pd.read_csv(file, usecols=COLUMNS[1:])
         midnight = pd.Timestamp(day, tz="UTC").timestamp()
         for hour in hours:
             start = midnight + 3600 * int(hour)
