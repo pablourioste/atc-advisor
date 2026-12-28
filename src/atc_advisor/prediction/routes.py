@@ -15,6 +15,7 @@ import torch
 from scipy.spatial import cKDTree
 from torch import nn
 
+from . import native_routes
 from .windows import EARTH, HORIZONS, to_frame
 
 MAX_PATHS = 8
@@ -36,10 +37,16 @@ class RouteMemory:
         Missing ones are NaN. Each path is read at the distance that this aircraft will have flown
         at its present speed, so a faster or slower aircraft before it is not a problem.
         """
+        _, lat, lon, _ = windows.now.T
+        near = self.tree.query_ball_point(_on_the_sphere(lat, lon), self.radius, workers=4)
+        fast = native_routes.memory(self, windows, near, MAX_PATHS)
+        return self._ahead(windows, near) if fast is None else fast
+
+    def _ahead(self, windows, near):
+        """The same in Python, the reference for cpp/routes.cpp."""
         result = np.full((len(windows), MAX_PATHS, len(HORIZONS), 2), np.nan)
         time, lat, lon, course = windows.now.T
         speed = windows.past[:, -1, 3]
-        near = self.tree.query_ball_point(_on_the_sphere(lat, lon), self.radius, workers=4)
         for n, points in enumerate(near):
             points = np.array(points, dtype=int)
             if not len(points):
@@ -51,10 +58,10 @@ class RouteMemory:
             points = points[good]
             # The latest aircraft first, each one once, from its closest point.
             x, y = _project(self.rows[points, 1], self.rows[points, 2], lat[n], lon[n], course[n])
-            points = points[np.argsort(np.hypot(x, y))]
+            points = points[np.argsort(np.hypot(x, y), kind="stable")]
             _, first = np.unique(self.track_of[points], return_index=True)
             points = points[first]
-            points = points[np.argsort(-self.rows[points, 0])]
+            points = points[np.argsort(-self.rows[points, 0], kind="stable")]
             found = 0
             for p in points:
                 path = self._continue(p, time[n], speed[n] * np.array(HORIZONS), lat[n], lon[n], course[n])

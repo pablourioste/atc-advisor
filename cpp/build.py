@@ -1,4 +1,4 @@
-"""Compile flight.cpp into build/. Needs Visual Studio with C++, or g++ or clang++ of 64 bits.
+"""Compile flight.cpp and routes.cpp into build/, one library for each. Needs Visual Studio with C++, or g++ or clang++ of 64 bits.
 
 Run from the project folder:  python cpp/build.py
 Without it everything works the same, only slower.
@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
-SOURCE, OUT = ROOT / "cpp" / "flight.cpp", ROOT / "build"
+OUT = ROOT / "build"
 SUFFIX = {"Windows": ".dll", "Darwin": ".dylib"}.get(platform.system(), ".so")
 
 
@@ -25,19 +25,24 @@ def visual_studio():
     return Path(folder) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat" if folder else None
 
 
-def main():
-    OUT.mkdir(exist_ok=True)
-    target, prepare = OUT / f"atc_flight{SUFFIX}", visual_studio()
+def build(name, prepare):
+    source, target = ROOT / "cpp" / f"{name}.cpp", OUT / f"atc_{name}{SUFFIX}"
     if prepare:
         script = OUT / "build.bat"
-        script.write_text(f'@call "{prepare}" >nul\n@cl /nologo /std:c++17 /O2 /EHsc /W4 /LD "{SOURCE}" /Fo"{OUT}\\\\" /Fe"{target}"\n')
+        script.write_text(f'@call "{prepare}" >nul\n@cl /nologo /std:c++17 /O2 /EHsc /W4 /LD "{source}" /Fo"{OUT}\\\\" /Fe"{target}"\n')
         done = subprocess.run(["cmd", "/c", str(script)])
     else:
         compiler = shutil.which("g++") or shutil.which("clang++")
         if not compiler:
             sys.exit("There is no C++ compiler. Everything works without it, only slower.")
-        done = subprocess.run([compiler, "-std=c++17", "-O2", "-Wall", "-shared", "-fPIC", str(SOURCE), "-o", str(target)])
-    sys.exit(done.returncode)
+        done = subprocess.run([compiler, "-std=c++17", "-O2", "-Wall", "-shared", "-fPIC", "-pthread", str(source), "-o", str(target)])
+    return done.returncode
+
+
+def main():
+    OUT.mkdir(exist_ok=True)
+    prepare = visual_studio()
+    sys.exit(max(build(name, prepare) for name in sys.argv[1:] or ("flight", "routes")))
 
 
 if __name__ == "__main__":

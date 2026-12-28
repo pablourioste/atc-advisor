@@ -16,6 +16,7 @@ import math
 
 import numpy as np
 
+from . import native_routes
 from .windows import HORIZONS, to_frame
 
 MAX_PATHS = 16
@@ -62,15 +63,21 @@ class RouteBook:
 
         Missing paths are NaN. `numbers` are the flight numbers of the examples ("" if not known).
         """
+        numbers = [""] * len(windows) if numbers is None else numbers
+        mine = np.array([self.number_of.get(n, -1) for n in numbers], np.int32)
+        fast = native_routes.book(self, windows, mine, MAX_PATHS)
+        return self._ahead(windows, mine) if fast is None else fast
+
+    def _ahead(self, windows, numbers):
+        """The same in Python, the reference for cpp/routes.cpp."""
         shape = (len(windows), MAX_PATHS, len(HORIZONS), 2)
         own, others = np.full(shape, np.nan, np.float32), np.full(shape, np.nan, np.float32)
-        numbers = [""] * len(windows) if numbers is None else numbers
         for n in range(len(windows)):
             now, distances = windows.now[n], windows.past[n, -1, 3] * np.array(HORIZONS, dtype=float)
             near = self._near(now)
             if not len(near):
                 continue
-            mine = self.number[near] == self.number_of.get(numbers[n], -1)
+            mine = self.number[near] == numbers[n]
             # The same flight may be higher or lower on another day, and some miles beside.
             similar = np.abs(self.alt[near] - windows.altitude[n]) < 1500.0
             self._read(near[mine], now, distances, 8000.0, math.radians(12), own[n])
